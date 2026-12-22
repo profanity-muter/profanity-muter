@@ -138,7 +138,8 @@ test("no deadlock: a waiting tail fires once the playhead closes the lead", () =
 
 // ---- Task 2: RTF state machine ------------------------------------------------
 
-function win(rtf, audioS) { return { rtf, audioS: audioS == null ? 6 : audioS, cold: false }; }
+// Full 18 s windows by default: shorter ones are priced as a full window (0.1.66).
+function win(rtf, audioS) { return { rtf, audioS: audioS == null ? 18 : audioS, cold: false }; }
 
 test("3 consecutive slow windows enter busy; 2 do not", () => {
   const p = P.createPace();
@@ -201,12 +202,42 @@ test("back-off: normal state always allows windows", () => {
   for (let t = 0; t < 10; t++) assert.strictEqual(p.allowWindow(t), true);
 });
 
+// 0.1.66 field replay (UlVi5YQrnI0, 8-core Windows): one call costs ~10 s
+// whatever the window length. 18 s windows at ~10.4 s, then 10 s windows at
+// ~10.6 s (RTF 1.06, which entered back-off), then 6.67 s probes at ~10 s
+// (RTF 1.5, which could never exit).
+function fieldWin(audioS, computeS) { return { rtf: computeS / audioS, audioS, cold: false }; }
+
+test("field replay: fixed-cost windows of any length do not enter back-off", () => {
+  const p = P.createPace();
+  let t = 0;
+  for (let i = 0; i < 17; i++) p.onWindow(fieldWin(18, 10.4), (t += 10400));
+  for (let i = 0; i < 9; i++) p.onWindow(fieldWin(9.99, 10.6), (t += 10600));
+  for (let i = 0; i < 3; i++) p.onWindow(fieldWin(6.67, 10.0), (t += 10000));
+  assert.strictEqual(p.state(), "ok");
+  assert.strictEqual(p.video().behindFrac, 0);
+});
+
+test("field replay: once in back-off, a 6.67 s probe at ~10 s exits it", () => {
+  const p = P.createPace();
+  for (let i = 0; i < 3; i++) p.onWindow(fieldWin(18, 36), i); // genuinely slow spell
+  assert.strictEqual(p.state(), "busy");
+  const r = p.onWindow(fieldWin(6.67, 10.0), 60000);
+  assert.strictEqual(r.to, "ok", "probe priced at " + r.rtf.toFixed(2));
+});
+
+test("a machine whose call costs more than a full window still enters back-off on short windows", () => {
+  const p = P.createPace();
+  for (let i = 0; i < 3; i++) p.onWindow(fieldWin(10, 25), i); // 25 s per call: 18 s windows cannot keep up either
+  assert.strictEqual(p.state(), "busy");
+});
+
 test("video summary: median RTF and behind fraction weighted by audio seconds", () => {
   const p = P.createPace();
-  p.onWindow(win(2, 6), 1); p.onWindow(win(0.5, 6), 2); p.onWindow(win(3, 12), 3);
+  p.onWindow(win(2, 18), 1); p.onWindow(win(0.5, 18), 2); p.onWindow(win(3, 36), 3);
   const v = p.video();
-  assert.strictEqual(v.analyzedS, 24);
-  assert.ok(Math.abs(v.behindFrac - 18 / 24) < 1e-9);
+  assert.strictEqual(v.analyzedS, 72);
+  assert.ok(Math.abs(v.behindFrac - 54 / 72) < 1e-9);
   assert.strictEqual(v.medianRtf, 2);
 });
 

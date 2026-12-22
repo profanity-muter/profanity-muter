@@ -30,6 +30,7 @@
     BUSY_EXIT_N: 1, // probes are 60s apart, so one good probe is the evidence
     PROBE_EVERY_MS: 60000,
     MIN_AUDIO_S: 3, // tail windows are dominated by fixed overhead; ignore them
+    FAIR_AUDIO_S: 18, // = offscreen WINDOW_S: shorter windows are priced as a full one (see onWindow)
     RTF_KEEP: 200,
     CHRONIC_BEHIND_FRAC: 0.5,
     CHRONIC_MIN_AUDIO_S: 60,
@@ -168,19 +169,27 @@
     function onWindow(w, now) {
       var none = { changed: false, from: state, to: state };
       if (!w || w.cold || !(w.audioS >= C.MIN_AUDIO_S) || typeof w.rtf !== "number" || !isFinite(w.rtf)) return none;
-      rtfs.push(w.rtf);
+      // 0.1.66: a call costs about the same whatever the window length
+      // (Whisper pads to 30 s), so a short window's RTF overstates the load.
+      // Price it as a full window. Field log: 10 s windows at RTF 1.05 entered
+      // back-off on a machine doing 18 s windows at 0.58, and 6.67 s probes at
+      // ~1.5 could never come in under BUSY_EXIT_RTF, so back-off never ended.
+      // ponytail: ignores the small per-second share of the cost (~0.1-0.2 of
+      // RTF at most in the field log); fit a+b*L per session if that matters.
+      var rtf = w.rtf * w.audioS / Math.max(w.audioS, C.FAIR_AUDIO_S);
+      rtfs.push(rtf);
       if (rtfs.length > C.RTF_KEEP) rtfs.shift();
       totalS += w.audioS;
-      if (w.rtf > C.BUSY_ENTER_RTF) behindS += w.audioS;
+      if (rtf > C.BUSY_ENTER_RTF) behindS += w.audioS;
       var from = state;
       if (state === "ok") {
-        slow = w.rtf > C.BUSY_ENTER_RTF ? slow + 1 : 0;
+        slow = rtf > C.BUSY_ENTER_RTF ? slow + 1 : 0;
         if (slow >= enterN) { state = "busy"; slow = 0; fast = 0; lastProbe = now; }
       } else {
-        fast = w.rtf < C.BUSY_EXIT_RTF ? fast + 1 : 0;
+        fast = rtf < C.BUSY_EXIT_RTF ? fast + 1 : 0;
         if (fast >= exitN) { state = "ok"; slow = 0; fast = 0; }
       }
-      return { changed: state !== from, from: from, to: state, rtf: w.rtf };
+      return { changed: state !== from, from: from, to: state, rtf: rtf };
     }
 
     // May a new window be scheduled now? Busy: one probe per PROBE_EVERY_MS.
