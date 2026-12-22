@@ -314,24 +314,25 @@ setTimeout(() => emitMem('create', 'offscreen document start', true), 0); // def
 // check that used to run against it on this side now runs INSIDE the
 // worker instead, which is why the worker's result carries `rms` per
 // chunk).
-// The options every real window is transcribed with. One object, shared by
+// The options every real window is transcribed with. One function, shared by
 // transcribeWindow and the 0.1.65 setup speed check, so the check times
 // exactly the work a real window does.
-const WINDOW_TRANSCRIBE_OPTIONS = {
-  return_timestamps: 'word',
-  chunk_length_s: 30,
-  // Repetition mitigation (0.1.13), best-effort: each window is already
-  // its own independent transcribe call with no prior window's text fed
-  // back in, so cross-window conditioning is already effectively off
-  // (transformers.js's ASR pipeline doesn't expose a direct
-  // condition_on_previous_text toggle to set this explicitly). A SINGLE
-  // window's own decode can still degenerate into a repetition loop on
-  // ambiguous/quiet audio (the "it's him" x40 case) - no_repeat_ngram_size
-  // is passed through in case the underlying generate() call honors it;
-  // NOT verified against this exact transformers.js version, so the
-  // guaranteed defense is collapseHallucinationLoops() below, not this.
-  no_repeat_ngram_size: 3
-};
+// 0.1.66: no_repeat_ngram_size: 3 (0.1.13) IS honored by transformers.js
+// 4.2.0 (NoRepeatNGramLogitsProcessor), and it broke repeated profanity: in
+// "damn it, damn it, damn it" the third " damn it ," is a banned 3-gram, so
+// Whisper wrote "dam it" / "damit", which no word list matches (measured: 3
+// of 6 "dammit"s missed; "shut the fuck up" x3 came out as "fuckup",
+// "fuck-up"). Removed. The runaway-loop guard is now max_new_tokens, scaled to
+// the window: the densest speech measured was ~7.8 tokens/s (6.5 words/s), so
+// 10/s + 16 leaves headroom, and a loop on noise stops there instead of at
+// the model's 448-token limit. collapseHallucinationLoops() below still
+// cleans 1-2 word loops. Setting max_new_tokens also makes transformers.js
+// skip its timestamp seek loop (modeling_whisper.js generate), which
+// re-encodes the rest of a window only when a pass stops mid-segment; every
+// clip measured finished in one pass either way, with identical words.
+function windowTranscribeOptions(audioS) {
+  return { return_timestamps: 'word', chunk_length_s: 30, max_new_tokens: Math.ceil(10 * audioS) + 16 };
+}
 
 function transcribeInWorker(modelId, float16k, options) {
   return new Promise((resolve, reject) => {
@@ -1828,7 +1829,7 @@ async function transcribeWindow(s, run, absStart, absEnd) {
     // 0.1.54: the inference gets a stage timeout like every decode stage.
     // Sized off this window's audio, whether the worker is cold, and the
     // session's measured compute-only rtf, so a slow machine is never cut off.
-    return withStageTimeout(transcribeInWorker(effectiveModelId, float16k, WINDOW_TRANSCRIBE_OPTIONS), 'whisper inference [' + absStart.toFixed(2) + ',' + absEnd.toFixed(2) + ')', inferenceTimeoutMsFor(absEnd - absStart, isColdInference, s.lastKnownRtf));
+    return withStageTimeout(transcribeInWorker(effectiveModelId, float16k, windowTranscribeOptions(absEnd - absStart)), 'whisper inference [' + absStart.toFixed(2) + ',' + absEnd.toFixed(2) + ')', inferenceTimeoutMsFor(absEnd - absStart, isColdInference, s.lastKnownRtf));
     });
   } catch (e) {
     if (e && e.isCancelledWhileQueued) {
@@ -2673,7 +2674,7 @@ async function runSpeedCheck() {
     const loadMs = warmInfo.modelLoadMs;
     let r;
     try {
-      r = await runSerialized(() => withStageTimeout(transcribeInWorker(DEFAULT_MODEL, f, WINDOW_TRANSCRIBE_OPTIONS), 'speed check', C.SPEED_WINDOW_TIMEOUT_MS));
+      r = await runSerialized(() => withStageTimeout(transcribeInWorker(DEFAULT_MODEL, f, windowTranscribeOptions(audioS)), 'speed check', C.SPEED_WINDOW_TIMEOUT_MS));
     } catch (e) {
       if (e && e.isStageTimeout) { report({ timedOut: true, stage: 'window', loadMs }); return; }
       throw e;
