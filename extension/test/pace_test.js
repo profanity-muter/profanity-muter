@@ -136,6 +136,14 @@ test("no deadlock: a waiting tail fires once the playhead closes the lead", () =
   assert.ok(firedAt != null && covEnd - firedAt < 36 && covEnd - firedAt >= 35, "fired with " + (covEnd - firedAt) + "s of lead");
 });
 
+test("no deadlock without segments: a stale playhead reading counts as played", () => {
+  // verify:wake (spa): YouTube stopped fetching at 60 s, so no segment updated
+  // the playhead and a 1.89 s tail waited behind a frozen 41 s lead.
+  const o = { size: 1.89, windowS: 18, leadS: 41.2, isColdStart: false, streamClosed: false };
+  assert.strictEqual(P.shouldWaitForFullWindow(Object.assign({}, o, { playheadAgeS: 0 })), true);
+  assert.strictEqual(P.shouldWaitForFullWindow(Object.assign({}, o, { playheadAgeS: 6 })), false);
+});
+
 // ---- Task 2: RTF state machine ------------------------------------------------
 
 // Full 18 s windows by default: shorter ones are priced as a full window (0.1.66).

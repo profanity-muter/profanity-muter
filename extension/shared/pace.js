@@ -131,12 +131,18 @@
   // trickled in was transcribed on arrival at RTF ~1.05, which tripped back-off
   // with two minutes of lead in hand. With at least AHEAD_WAIT_WINDOWS full
   // windows of lead, wait for a full window. Never waits when the lead is
-  // short (the playhead closes it while playing, so this cannot deadlock) or
-  // the run's stream is closed (end of video: the tail is all there is).
-  // o: {size, windowS, leadS, isColdStart, streamClosed}
+  // short or the run's stream is closed (end of video: the tail is all there
+  // is). The playhead closes the lead while playing. The offscreen document
+  // only learns the playhead from segment messages, which stop once YouTube
+  // has buffered enough, so playheadAgeS (seconds since that reading) counts
+  // as played: a paused video then fires its short window early, which is
+  // only the pre-0.1.66 behavior. The offscreen document re-checks a waiting
+  // session every 5 s.
+  // o: {size, windowS, leadS, playheadAgeS, isColdStart, streamClosed}
   function shouldWaitForFullWindow(o) {
+    var lead = o.leadS - (o.playheadAgeS > 0 ? o.playheadAgeS : 0);
     return !o.isColdStart && !o.streamClosed && o.size < o.windowS - 0.05 &&
-      o.leadS >= C.AHEAD_WAIT_WINDOWS * o.windowS;
+      lead >= C.AHEAD_WAIT_WINDOWS * o.windowS;
   }
 
   function spanKey(a, b) {

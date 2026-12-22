@@ -1213,6 +1213,7 @@ const DECODE_FED_GUARD_S = 1.0;
 
 function pickNextWindow(s, run) {
   const ct = s.currentTimeS;
+  s.aheadWait = false; // set below when waiting for a full window; the 5 s interval re-checks while it is set
   let containing = null;
   let nearestAhead = null;
   for (const r of s.bufferedRanges) {
@@ -1299,7 +1300,8 @@ function pickNextWindow(s, run) {
   const end = Math.min(start + WINDOW_S, high);
   const size = end - start;
   // 0.1.66: far enough ahead that a short window would only waste a call.
-  if (globalThis.PMPace.shouldWaitForFullWindow({ size, windowS: WINDOW_S, leadS: start - ct, isColdStart, streamClosed: !!(run && run.streamClosed) })) {
+  if (globalThis.PMPace.shouldWaitForFullWindow({ size, windowS: WINDOW_S, leadS: start - ct, playheadAgeS: (Date.now() - (s.lastSegWallTime || Date.now())) / 1000, isColdStart, streamClosed: !!(run && run.streamClosed) })) {
+    s.aheadWait = true;
     logNoWindowReason(s, 'ahead-wait-full', 'coverage is ' + (start - ct).toFixed(1) + 's ahead of the playhead and only ' + size.toFixed(2) + 's of new audio is available - waiting for a full ' + WINDOW_S + 's window (each call costs about the same)');
     return null;
   }
@@ -2433,10 +2435,14 @@ function reportPace(s, w) {
   }).catch(() => {});
 }
 // Probe cadence while backed off: nothing else wakes an idle session.
+// 0.1.66: same for a session waiting for a full window (pickNextWindow). If
+// YouTube has stopped fetching, no segment arrives to re-run the picker once
+// the playhead has closed the lead, so the last partial window would wait
+// until the stall watchdog fired with the playhead already in it.
 setInterval(() => {
   const now = Date.now();
   for (const s of sessions.values()) {
-    if (s.pace.probeDue(now) && !s.processing) maybeProcess(s);
+    if ((s.pace.probeDue(now) || s.aheadWait) && !s.processing) maybeProcess(s);
   }
 }, 5000);
 
