@@ -110,6 +110,32 @@ test("completed-span memory is bounded", () => {
   assert.strictEqual(P.isRepeatSpan(set, 499, 504), true);
 });
 
+// ---- 0.1.66: wait for a full window when far ahead ------------------------------
+
+test("far ahead: a short window waits for a full one", () => {
+  const o = { size: 10, windowS: 18, leadS: 120, isColdStart: false, streamClosed: false };
+  assert.strictEqual(P.shouldWaitForFullWindow(o), true);
+  assert.strictEqual(P.shouldWaitForFullWindow(Object.assign({}, o, { size: 18 })), false, "a full window fires");
+});
+
+test("short windows still fire near the playhead, cold, or at end of stream", () => {
+  const o = { size: 10, windowS: 18, leadS: 120, isColdStart: false, streamClosed: false };
+  assert.strictEqual(P.shouldWaitForFullWindow(Object.assign({}, o, { leadS: 20 })), false, "near the playhead");
+  assert.strictEqual(P.shouldWaitForFullWindow(Object.assign({}, o, { leadS: -3 })), false, "behind the playhead");
+  assert.strictEqual(P.shouldWaitForFullWindow(Object.assign({}, o, { isColdStart: true })), false, "cold window");
+  assert.strictEqual(P.shouldWaitForFullWindow(Object.assign({}, o, { streamClosed: true })), false, "final tail");
+});
+
+test("no deadlock: a waiting tail fires once the playhead closes the lead", () => {
+  // Buffer stopped growing (end of what YouTube fetched), 8 s uncovered tail.
+  const covEnd = 300, ct0 = 180;
+  let firedAt = null;
+  for (let ct = ct0; ct <= covEnd; ct += 1) {
+    if (!P.shouldWaitForFullWindow({ size: 8, windowS: 18, leadS: covEnd - ct, isColdStart: false, streamClosed: false })) { firedAt = ct; break; }
+  }
+  assert.ok(firedAt != null && covEnd - firedAt < 36 && covEnd - firedAt >= 35, "fired with " + (covEnd - firedAt) + "s of lead");
+});
+
 // ---- Task 2: RTF state machine ------------------------------------------------
 
 function win(rtf, audioS) { return { rtf, audioS: audioS == null ? 6 : audioS, cold: false }; }

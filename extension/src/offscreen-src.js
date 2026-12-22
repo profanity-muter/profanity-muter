@@ -1322,6 +1322,11 @@ function pickNextWindow(s, run) {
 
   const end = Math.min(start + targetWindowS, high);
   const size = end - start;
+  // 0.1.66: far enough ahead that a short window would only waste a call.
+  if (globalThis.PMPace.shouldWaitForFullWindow({ size, windowS: WINDOW_S, leadS: start - ct, isColdStart, streamClosed: !!(run && run.streamClosed) })) {
+    logNoWindowReason(s, 'ahead-wait-full', 'coverage is ' + (start - ct).toFixed(1) + 's ahead of the playhead and only ' + size.toFixed(2) + 's of new audio is available - waiting for a full ' + WINDOW_S + 's window (each call costs about the same)');
+    return null;
+  }
   if (size < minNewS && end < high) {
     logNoWindowReason(s, 'below-min-new', 'only ' + size.toFixed(2) + 's of new audio available (< ' + minNewS + 's), waiting for more before attempting a window');
     return null;

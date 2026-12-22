@@ -39,6 +39,7 @@
     HISTORY_CAP: 10,
     COMPLETED_SPANS_CAP: 64,
     REPEAT_COOLDOWN_MS: 30000,
+    AHEAD_WAIT_WINDOWS: 2, // see shouldWaitForFullWindow
     // 0.1.65 setup speed check (see speedVerdict). The ratio is pure Whisper
     // inference ms for one 18 s window / 18000. A real window's RTF also pays
     // for demux + resample, so "ok" stops a clear 0.1 below BUSY_EXIT_RTF:
@@ -120,6 +121,21 @@
       }
     }
     return { start: start, isColdStart: cold };
+  }
+
+  // 0.1.66: should a short window wait for a full one? Whisper pads every call
+  // to 30 s, so a call costs about the same whatever its length (field log, an
+  // 8-core Windows machine: 2.11 s took 8977 ms, 9.99 s took 10635 ms, 18 s
+  // took 10446 ms). Once coverage was ~120 s ahead, every ~10 s segment YouTube
+  // trickled in was transcribed on arrival at RTF ~1.05, which tripped back-off
+  // with two minutes of lead in hand. With at least AHEAD_WAIT_WINDOWS full
+  // windows of lead, wait for a full window. Never waits when the lead is
+  // short (the playhead closes it while playing, so this cannot deadlock) or
+  // the run's stream is closed (end of video: the tail is all there is).
+  // o: {size, windowS, leadS, isColdStart, streamClosed}
+  function shouldWaitForFullWindow(o) {
+    return !o.isColdStart && !o.streamClosed && o.size < o.windowS - 0.05 &&
+      o.leadS >= C.AHEAD_WAIT_WINDOWS * o.windowS;
   }
 
   function spanKey(a, b) {
@@ -366,6 +382,7 @@
     COPY: COPY,
     firstUncoveredPoint: firstUncoveredPoint,
     resolveWindowStart: resolveWindowStart,
+    shouldWaitForFullWindow: shouldWaitForFullWindow,
     spanKey: spanKey,
     isRepeatSpan: isRepeatSpan,
     noteCompletedSpan: noteCompletedSpan,
