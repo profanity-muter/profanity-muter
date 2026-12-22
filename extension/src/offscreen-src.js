@@ -1031,7 +1031,8 @@ function evaluateSeekPreemption(s) {
     now: now,
     sinceSeekMs: now - (s.lastSeekWall || 0),
     lastPreemptWall: s.lastPreemptWall || null,
-    respawnMeasuredMs: measuredRespawnMs()
+    respawnMeasuredMs: measuredRespawnMs(),
+    modelReloadMs: warmInfo ? warmInfo.modelLoadMs : null // 0.1.66: a kill also pays a model reload
   });
 
   if (verdict.action === 'none') return;
@@ -1076,11 +1077,11 @@ function evaluateSeekPreemption(s) {
   maybeProcess(s);
 }
 
-// PM-WARM measures spawn plus model load for THIS machine; a measured
-// respawn is better still. Either beats a constant.
+// Spawn only: the model load is passed separately as modelReloadMs (0.1.66).
+// A measured respawn beats PM-WARM's spawn time; either beats a constant.
 function measuredRespawnMs() {
   if (lastRespawnCostMs != null) return lastRespawnCostMs;
-  if (warmInfo) return (warmInfo.workerSpawnMs || 0) + (warmInfo.modelLoadMs || 0);
+  if (warmInfo) return warmInfo.workerSpawnMs || 0;
   return null; // shared/preempt.js applies its own pessimistic default
 }
 

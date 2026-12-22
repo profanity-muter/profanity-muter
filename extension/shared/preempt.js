@@ -144,12 +144,18 @@
     return Math.max(0, computeElapsedMs * OVERDUE_REMAINING_RATIO);
   }
 
+  // 0.1.66: a measured respawn is only `new Worker()` (~1 ms in the field
+  // log); the model reload the next inference waits for (modelResolve
+  // 3300-4468 ms there) was left out, so after the first kill every seek
+  // priced a kill at ~1.5 s. modelReloadMs is the measured model load and is
+  // added on top. Without it, respawnMeasuredMs is taken as the whole cost.
   function respawnCostMs(input) {
+    var reload = typeof input.modelReloadMs === "number" && input.modelReloadMs > 0 ? input.modelReloadMs : 0;
     var measured = typeof input.respawnMeasuredMs === "number" && input.respawnMeasuredMs > 0
       ? input.respawnMeasuredMs
-      : DEFAULT_RESPAWN_MS;
+      : (reload ? 0 : DEFAULT_RESPAWN_MS);
     var warmup = typeof input.warmupPenaltyMs === "number" ? input.warmupPenaltyMs : WARMUP_PENALTY_MS;
-    return measured + warmup;
+    return measured + reload + warmup;
   }
 
   // decide(input) -> {action, reason, remainingMs, costMs}
@@ -167,7 +173,7 @@
   //   playheadT, protectMarginS, effectiveRtf
   //   now, sinceSeekMs, settleMs
   //   lastPreemptWall, minPreemptIntervalMs
-  //   respawnMeasuredMs, warmupPenaltyMs
+  //   respawnMeasuredMs, modelReloadMs, warmupPenaltyMs
   function decide(input) {
     input = input || {};
     var now = typeof input.now === "number" ? input.now : Date.now();

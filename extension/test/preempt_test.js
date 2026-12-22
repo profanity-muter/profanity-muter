@@ -386,6 +386,55 @@ test("an unsettled seek still does not drop queued work", () => {
   assert.strictEqual(v.reason, "not-settled");
 });
 
+// ---- 0.1.66: a kill pays the model reload --------------------------------
+
+// Field log (UlVi5YQrnI0): after an earlier kill measured the respawn at 1ms,
+// a seek to 257.10 killed window [379.01,389.00) with remaining=4488ms at
+// respawnCost=1501ms, and the next inference then waited ~4s for the model.
+function reloadCase(over) {
+  return P.decide(Object.assign({
+    inFlight: {
+      start: 379.01, end: 389.0, startedWall: NOW - 6002, computeStartedWall: NOW - 6002,
+      audioS: 9.99, sessionKey: "k"
+    },
+    ownSessionKey: "k",
+    playheadT: 257.1,
+    effectiveRtf: 1.05,
+    now: NOW,
+    sinceSeekMs: 500,
+    respawnMeasuredMs: 1
+  }, over || {}));
+}
+
+test("field replay: without the reload the kill looked cheap", () => {
+  const v = reloadCase();
+  assert.strictEqual(v.action, "preempt");
+  assert.strictEqual(Math.round(v.costMs), 1501);
+});
+
+test("field replay: with the measured reload, finishing wins", () => {
+  const v = reloadCase({ modelReloadMs: 4030 });
+  assert.strictEqual(Math.round(v.costMs), 1 + 4030 + P.WARMUP_PENALTY_MS);
+  assert.strictEqual(v.action, "let-finish");
+  assert.strictEqual(v.reason, "cheaper-to-finish");
+});
+
+test("a long abandoned window is still killed when the reload is priced in", () => {
+  // RaE7WZkXK2w: remaining=14322ms on [919.01,937.01).
+  const v = reloadCase({
+    modelReloadMs: 4030,
+    inFlight: { start: 919.01, end: 937.01, startedWall: NOW - 1000, computeStartedWall: NOW - 1000, audioS: 18, sessionKey: "k" },
+    effectiveRtf: 0.85
+  });
+  assert.ok(v.remainingMs > 14000, "remaining " + Math.round(v.remainingMs));
+  assert.strictEqual(v.action, "preempt");
+});
+
+test("a reload alone needs no spawn measurement; neither falls back to the default", () => {
+  assert.strictEqual(P.respawnCostMs({ modelReloadMs: 4000 }), 4000 + P.WARMUP_PENALTY_MS);
+  assert.strictEqual(P.respawnCostMs({}), P.DEFAULT_RESPAWN_MS + P.WARMUP_PENALTY_MS);
+});
+
 // ---- summary -------------------------------------------------------------
 
 console.log("preempt_test.js: " + passed + "/" + (passed + failed) + " passed");
