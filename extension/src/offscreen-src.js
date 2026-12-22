@@ -63,7 +63,6 @@ const MODEL_IDS = {
 const DEFAULT_MODEL = 'base';
 const WINDOW_S = 18;
 const OVERLAP_S = 2;
-const MIN_NEW_S = 6; // don't bother transcribing until this much new audio is buffered
 const TAIL_SAFETY_S = 0.4; // stay this far behind bufferedEnd (last cluster may be incomplete)
 const HEARTBEAT_MS = 4000; // sent while a transcription attempt is genuinely in progress, so the stall watchdog can tell "slow" from "stuck"
 const RUN_STREAM_CACHE_BYTES = 64 * 1024 * 1024; // generous: our access pattern isn't strictly sequential (seeks jump around within a run)
@@ -671,7 +670,7 @@ function getOrCreateSession(tabId, videoId) {
       // stops re-attempting a span that has already wedged the decoder.
       skippedSpans: [],
       inFlightWindows: new Set(), // "start.toFixed(2),end.toFixed(2)" currently dispatched to transcribeWindow - prevents the picker from re-picking a span whose result hasn't landed yet
-      lastKnownRtf: null, // rolling estimate (last computeMs-based rtf) used to size cold-start windows so they finish AHEAD of the playhead - see pickNextWindow
+      lastKnownRtf: null, // last computeMs-based rtf; sizes the inference stage timeout (0.1.66: no longer sizes cold windows)
       // [PM-FIRST-COVERAGE] breakdown milestones (0.1.18) - set once each,
       // guarded by !firstCoverageLogged; logged as one line the moment the
       // first window's coverage is applied. See the call sites below.
@@ -882,28 +881,15 @@ function logNoWindowReason(s, key, reason) {
 // first window of a session, OR any window whose start isn't immediately
 // adjacent to existing coverage (i.e. it's opening a new, disjoint region -
 // exactly what a seek/resume produces), counts as cold.
-// MICRO FIRST WINDOW (0.1.18): cut from 5s to 2.5s of audio - with a warm
-// model (~0.2 rtf steady-state), that's first coverage in ~0.5s of compute
-// once the model is actually warm (see the eager-preload fix). Growable
-// per COLD_START_RTF_MARGIN_S below when the measured rtf says 2.5s alone
-// wouldn't finish ahead of the playhead.
-const COLD_START_WINDOW_S = 2.5;
-const COLD_START_MIN_NEW_S = 1.5;
+// 0.1.66: the 0.1.18 micro first window (2.5 s, grown by an rtf-based
+// aim-ahead formula, which produced the 6.67 s back-off probes) assumed cost
+// scales with length. It does not: Whisper pads every call to 30 s, so a
+// 2.5 s window returns sooner only by the small per-second share of the
+// cost (field log: 2.11 s took 8977 ms, 9.99 s took 10635 ms), and on a slow
+// machine its end is already behind the playhead when it lands. A cold
+// window now takes whatever is buffered, up to a full WINDOW_S; it never
+// waits for more audio than is already there.
 const COLD_START_ADJACENCY_S = 3;
-// AIM AHEAD, NOT BEHIND (0.1.18): a live log showed a cold window picked
-// correctly at the playhead (t=3334) but the playhead had moved to 3341 by
-// the time it finished - a window is only useful if its OWN END is still
-// ahead of the playhead once compute finishes. Grow the cold window (up to
-// full WINDOW_S) using the session's last measured compute-only rtf so
-// `window_duration * (1 - rtf) >= gap + margin` holds - i.e. the window
-// outruns the playhead by at least COLD_START_RTF_MARGIN_S once transcribed.
-// rtf is clamped well below 1 (COLD_START_RTF_CLAMP_MAX) so a slow/cold
-// measurement can't produce a negative or absurd required size - in that
-// case just fall back to a generously large (but still capped) window
-// rather than doing fragile math with a >=1 rtf.
-const COLD_START_RTF_MARGIN_S = 1;
-const COLD_START_RTF_CLAMP_MIN = 0.15;
-const COLD_START_RTF_CLAMP_MAX = 0.7;
 // Tiny-tail-window deferral (0.1.13): a live log showed a 0.05s window
 // attempted at rtf=68 - fixed per-call overhead (model warmup already paid,
 // but demux/resample/generate call overhead) completely dominates a sliver
@@ -1306,29 +1292,13 @@ function pickNextWindow(s, run) {
   let start = resolved.start;
   const isColdStart = resolved.isColdStart;
 
-  let targetWindowS = isColdStart ? COLD_START_WINDOW_S : WINDOW_S;
-  if (isColdStart) {
-    // AIM AHEAD, NOT BEHIND (0.1.18): grow the baseline micro window if the
-    // measured rtf says it wouldn't finish ahead of the playhead. Solving
-    // `windowDuration * (1 - rtf) >= gap + margin` for windowDuration, where
-    // `gap` is how far `start` already sits behind `ct` (small given the
-    // coldFloor fix above, but not always exactly 0).
-    const rtfEstimate = Math.min(COLD_START_RTF_CLAMP_MAX, Math.max(COLD_START_RTF_CLAMP_MIN, s.lastKnownRtf || COLD_START_RTF_CLAMP_MIN));
-    const gap = Math.max(0, ct - start);
-    const neededS = (gap + COLD_START_RTF_MARGIN_S) / (1 - rtfEstimate);
-    if (neededS > targetWindowS) targetWindowS = Math.min(WINDOW_S, neededS);
-  }
-  const minNewS = isColdStart ? COLD_START_MIN_NEW_S : MIN_NEW_S;
-
-  const end = Math.min(start + targetWindowS, high);
+  // 0.1.66: cold or not, take as much buffered audio as there is, up to a
+  // full window (see the cold-start note above COLD_START_ADJACENCY_S).
+  const end = Math.min(start + WINDOW_S, high);
   const size = end - start;
   // 0.1.66: far enough ahead that a short window would only waste a call.
   if (globalThis.PMPace.shouldWaitForFullWindow({ size, windowS: WINDOW_S, leadS: start - ct, isColdStart, streamClosed: !!(run && run.streamClosed) })) {
     logNoWindowReason(s, 'ahead-wait-full', 'coverage is ' + (start - ct).toFixed(1) + 's ahead of the playhead and only ' + size.toFixed(2) + 's of new audio is available - waiting for a full ' + WINDOW_S + 's window (each call costs about the same)');
-    return null;
-  }
-  if (size < minNewS && end < high) {
-    logNoWindowReason(s, 'below-min-new', 'only ' + size.toFixed(2) + 's of new audio available (< ' + minNewS + 's), waiting for more before attempting a window');
     return null;
   }
   if (size < MIN_TAIL_S && end >= high) {
