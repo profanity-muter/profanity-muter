@@ -550,7 +550,8 @@ function normalizeTokenText(t) {
 // of collapsing it; false positives (declining to collapse something that
 // wasn't actually profane) cost a few extra transcribed/logged tokens at
 // worst - asymmetric on purpose, safety-first.
-const HALLUCINATION_PROFANITY_GUARD = /fuck|shit|bitch|ass(?:hole)?|damn|hell|bastard|cunt|dick|pussy|cock|nigg|whore|slut|twat|prick|cum\b/i;
+// 0.1.66: dam[nm], because Whisper writes a repeated "damn it" as "Dammit".
+const HALLUCINATION_PROFANITY_GUARD = /fuck|shit|bitch|ass(?:hole)?|dam[nm]|hell|bastard|cunt|dick|pussy|cock|nigg|whore|slut|twat|prick|cum\b/i;
 function cycleLooksProfane(tokens, i, cycleLen) {
   for (let k = 0; k < cycleLen; k++) {
     if (HALLUCINATION_PROFANITY_GUARD.test(tokens[i + k].text)) return true;

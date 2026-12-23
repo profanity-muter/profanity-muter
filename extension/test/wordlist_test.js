@@ -535,6 +535,30 @@ test("censorText masks the whole joined or compound token", () => {
   assert.strictEqual(c("nice t-shirt"), "nice t-shirt");
 });
 
+// The offscreen loop collapse must pass repeated profanity through whole, in
+// the spellings Whisper actually emits, so every copy still reaches the
+// matcher. Lifted verbatim from src/offscreen-src.js (it has no exports).
+const collapseHallucinationLoops = (() => {
+  const src = require("fs").readFileSync(path.join(__dirname, "..", "src", "offscreen-src.js"), "utf8");
+  const grab = (re) => { const m = src.match(re); assert.ok(m, "grab " + re); return m[0]; };
+  return new Function(
+    grab(/const HALLUCINATION_REPEAT_THRESHOLD = .*\n/) + grab(/const HALLUCINATION_KEEP_CYCLES = .*\n/) +
+    grab(/function normalizeTokenText\(t\) \{[\s\S]*?\n\}\n/) + grab(/const HALLUCINATION_PROFANITY_GUARD = .*\n/) +
+    grab(/function cycleLooksProfane[\s\S]*?\n\}\n/) + grab(/function collapseHallucinationLoops[\s\S]*?\n\}\n/) +
+    "return collapseHallucinationLoops;")();
+})();
+
+test("six consecutive \"Dammit,\" survive loop collapse and all six match", () => {
+  const texts = ["Dammit,", "dammit,", "dammit,", "dammit,", "dammit,", "dammit."];
+  const { tokens, hallucination } = collapseHallucinationLoops(texts.map((text) => ({ text })));
+  assert.strictEqual(hallucination, null);
+  assert.strictEqual(tokens.length, 6);
+  const found = PMWordlistCore.findMatchesCore(
+    tokens.map((t) => t.text), buildStemSet(STRICT, EN_MATCH_CONFIG),
+    PMWordlistCore.buildPhraseIndex(STRICT, EN_MATCH_CONFIG), EN_MATCH_CONFIG);
+  assert.strictEqual(found.length, 6);
+});
+
 // ---- summary -------------------------------------------------------------
 
 console.log("wordlist_test.js: " + passed + "/" + (passed + failed) + " passed");
