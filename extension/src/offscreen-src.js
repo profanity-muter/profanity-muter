@@ -322,16 +322,20 @@ setTimeout(() => emitMem('create', 'offscreen document start', true), 0); // def
 // "damn it, damn it, damn it" the third " damn it ," is a banned 3-gram, so
 // Whisper wrote "dam it" / "damit", which no word list matches (measured: 3
 // of 6 "dammit"s missed; "shut the fuck up" x3 came out as "fuckup",
-// "fuck-up"). Removed. The runaway-loop guard is now max_new_tokens, scaled to
-// the window: the densest speech measured was ~7.8 tokens/s (6.5 words/s), so
-// 10/s + 16 leaves headroom, and a loop on noise stops there instead of at
-// the model's 448-token limit. collapseHallucinationLoops() below still
-// cleans 1-2 word loops. Setting max_new_tokens also makes transformers.js
+// "fuck-up"). Raised to 6: 3 rewrote short repeated profanity, while with no
+// n-gram rule at all 7 of 102 real YouTube windows looped to the token cap
+// on music/noise (+15% tokens); at 6 one did (a sung "long, long, ..." whose
+// punctuation varies) and tokens came in 1.5% below the 0.1.65 options. max_new_tokens stays as the
+// backstop, scaled to the window: the densest speech measured was ~7.8
+// tokens/s (6.5 words/s), so 10/s + 16 leaves headroom, and a loop stops
+// there instead of at the model's 448-token limit.
+// collapseHallucinationLoops() below still cleans 1-2 word loops.
+// Setting max_new_tokens also makes transformers.js
 // skip its timestamp seek loop (modeling_whisper.js generate), which
 // re-encodes the rest of a window only when a pass stops mid-segment; every
 // clip measured finished in one pass either way, with identical words.
 function windowTranscribeOptions(audioS) {
-  return { return_timestamps: 'word', chunk_length_s: 30, max_new_tokens: Math.ceil(10 * audioS) + 16 };
+  return { return_timestamps: 'word', chunk_length_s: 30, no_repeat_ngram_size: 6, max_new_tokens: Math.ceil(10 * audioS) + 16 };
 }
 
 function transcribeInWorker(modelId, float16k, options) {
