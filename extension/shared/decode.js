@@ -64,6 +64,10 @@
   // settled, which is where WARMUP_RTF in shared/preempt.js comes from). The
   // ceiling keeps even a cold full-size window inside about a minute, since a
   // wedged worker costs every tab, not just this one.
+  //
+  // 0.1.67: offscreen passes audioS and rtf priced per call (PMPace.pricedAudioS):
+  // Whisper pads every call to 30 s, so a 4.55 s window was quoted 20 s while
+  // it really cost 13-22 s on a slow machine.
   var INFERENCE_FLOOR_MS = 20000;
   var INFERENCE_COLD_ALLOWANCE_MS = 15000;
   var INFERENCE_SLACK_X = 3;

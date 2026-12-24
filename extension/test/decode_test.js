@@ -462,6 +462,59 @@ test("the inference call inside runSerialized is wrapped in a stage timeout", ()
 
 // ---- summary -------------------------------------------------------------
 
+// 0.1.67: the false hang. Field, under throttle: [PM-HANG] inference
+// [314.45,319.00) "did not settle within 20000ms" on the first window after a
+// worker respawn. A Whisper call is padded to 30 s, so its cost is about fixed
+// per call (field: 2.11 s audio 8977 ms, 18 s audio 10446 ms) and a short
+// window costs 13-22 s on a slow machine, plus a 3-15 s model reload when the
+// worker is fresh. The budget is quoted per call: audio and rtf both priced as
+// a full window by PMPace.pricedAudioS.
+const { PMPaceCore: P } = require(path.join(__dirname, "..", "shared", "pace.js"));
+function fieldBudget(audioS, cold, lastAudioS, lastComputeMs) {
+  const rtf = lastComputeMs / 1000 / P.pricedAudioS(lastAudioS);
+  return D.inferenceTimeoutMsFor(P.pricedAudioS(audioS), cold, rtf);
+}
+
+test("a short window after full ones gets a full call's budget, not the 20 s floor", () => {
+  const audioS = 319.0 - 314.45;
+  const before = D.inferenceTimeoutMsFor(audioS, false, 10446 / 1000 / 18);
+  assert.strictEqual(before, D.INFERENCE_FLOOR_MS, "the 0.1.66 budget was the floor");
+  const b = fieldBudget(audioS, false, 18, 10446);
+  assert.ok(b >= 22000, "a 4.55 s window must outlast a 22 s call, got " + b);
+});
+
+test("a short window's own rtf does not inflate the next budget past a full call's", () => {
+  // 2.11 s at 8977 ms is rtf 4.25 raw; priced per call it is ~0.5.
+  const b = fieldBudget(18, false, 2.11, 8977);
+  assert.ok(b >= 22000 && b < D.INFERENCE_MAX_MS, "got " + b);
+});
+
+test("the first window on a fresh worker covers a model reload plus a slow call", () => {
+  // cold: 15 s reload + 22 s call = 37 s, still inside the 75 s cap.
+  const b = fieldBudget(319.0 - 314.45, true, 18, 10446);
+  assert.ok(b >= 15000 + 22000, "got " + b);
+  assert.ok(b <= D.INFERENCE_MAX_MS);
+});
+
+test("a call that never returns is still caught within the cap", () => {
+  for (const audioS of [0.5, 4.55, 18, 30]) {
+    for (const ms of [3000, 10446, 60000]) {
+      assert.ok(fieldBudget(audioS, true, 18, ms) <= D.INFERENCE_MAX_MS);
+      assert.ok(fieldBudget(audioS, false, 2.11, ms) <= D.INFERENCE_MAX_MS);
+    }
+  }
+  assert.strictEqual(D.INFERENCE_MAX_MS, 75000);
+});
+
+test("offscreen: coldness follows the worker, and the budget is priced per call", () => {
+  const src = fs.readFileSync(path.join(__dirname, "..", "src", "offscreen-src.js"), "utf8");
+  assert.ok(/isColdInference = [^;]*workerInferencesDone < 2/.test(src), "a fresh worker must count as cold");
+  const spawn = src.slice(src.indexOf("function spawnWhisperWorker()"), src.indexOf("function respawnWhisperWorker("));
+  assert.ok(/workerInferencesDone = 0/.test(spawn), "spawning a worker must reset its inference count");
+  assert.ok(/inferenceTimeoutMsFor\(globalThis\.PMPace\.pricedAudioS\(/.test(src), "the budget must be priced per call");
+  assert.ok(/lastKnownRtf = computeMs \/ 1000 \/ globalThis\.PMPace\.pricedAudioS\(/.test(src), "the rtf must be priced per call");
+});
+
 Promise.all(pending).then(function () {
   console.log("decode_test.js: " + passed + "/" + (passed + failed) + " passed");
   if (failed) process.exit(1);

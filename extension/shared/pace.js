@@ -162,6 +162,13 @@
 
   // ---- 2. RTF state machine ------------------------------------------------
 
+  // The audio seconds a Whisper call costs: every call is padded to 30 s, so
+  // a short window costs about what a full one does (see onWindow). 0.1.67:
+  // also prices the inference timeout and the rtf it is quoted from.
+  function pricedAudioS(audioS) {
+    return Math.max(audioS > 0 ? audioS : 0, C.FAIR_AUDIO_S);
+  }
+
   function median(xs) {
     if (!xs.length) return null;
     var s = xs.slice().sort(function (a, b) { return a - b; });
@@ -186,7 +193,7 @@
       // ~1.5 could never come in under BUSY_EXIT_RTF, so back-off never ended.
       // ponytail: ignores the small per-second share of the cost (~0.1-0.2 of
       // RTF at most in the field log); fit a+b*L per session if that matters.
-      var rtf = w.rtf * w.audioS / Math.max(w.audioS, C.FAIR_AUDIO_S);
+      var rtf = w.rtf * w.audioS / pricedAudioS(w.audioS);
       rtfs.push(rtf);
       if (rtfs.length > C.RTF_KEEP) rtfs.shift();
       totalS += w.audioS;
@@ -402,6 +409,7 @@
     firstUncoveredPoint: firstUncoveredPoint,
     resolveWindowStart: resolveWindowStart,
     shouldWaitForFullWindow: shouldWaitForFullWindow,
+    pricedAudioS: pricedAudioS,
     spanKey: spanKey,
     isRepeatSpan: isRepeatSpan,
     noteCompletedSpan: noteCompletedSpan,

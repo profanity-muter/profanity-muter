@@ -217,8 +217,10 @@ function emitMem(kind, why, force) {
 setInterval(() => emitMem('tick'), MEM_TICK_MS);
 self.addEventListener('pagehide', () => emitMem('teardown', 'offscreen pagehide', true));
 
+let workerInferencesDone = 0; // 0.1.67: completed inferences on the current worker (coldness)
 function spawnWhisperWorker() {
   workerSpawnedAtWall = Date.now();
+  workerInferencesDone = 0;
   whisperWorker = new Worker(chrome.runtime.getURL('dist/whisper.worker.js'));
   // 0.1.44: modelsBase points the worker's transformers.js at the packaged
   // models/ directory (getURL is only available here on the main thread,
@@ -676,7 +678,7 @@ function getOrCreateSession(tabId, videoId) {
       // stops re-attempting a span that has already wedged the decoder.
       skippedSpans: [],
       inFlightWindows: new Set(), // "start.toFixed(2),end.toFixed(2)" currently dispatched to transcribeWindow - prevents the picker from re-picking a span whose result hasn't landed yet
-      lastKnownRtf: null, // last computeMs-based rtf; sizes the inference stage timeout (0.1.66: no longer sizes cold windows)
+      lastKnownRtf: null, // last computeMs-based rtf, per full-window call (0.1.67); sizes the inference stage timeout (0.1.66: no longer sizes cold windows)
       // [PM-FIRST-COVERAGE] breakdown milestones (0.1.18) - set once each,
       // guarded by !firstCoverageLogged; logged as one line the moment the
       // first window's coverage is applied. See the call sites below.
@@ -1799,7 +1801,10 @@ async function transcribeWindow(s, run, absStart, absEnd) {
   // terminated. It also carries a cancel token, which is what makes the
   // free path actually free.
   const computeToken = { cancelled: false };
-  const isColdInference = s.windowsDone == null || s.windowsDone < 2;
+  // 0.1.67: also cold for the first inferences of a fresh worker, which must
+  // reload the model (3-15 s) even when the session is long settled: the
+  // first window after a respawn was reported as a hang at the warm budget.
+  const isColdInference = s.windowsDone == null || s.windowsDone < 2 || workerInferencesDone < 2;
   // Same map and same HANG_THRESHOLD as the decode stages, under its own key:
   // a successful decode clears windowKeyForErrors above, and that happens on
   // every attempt, so an inference hang counted under the plain key could
@@ -1837,7 +1842,9 @@ async function transcribeWindow(s, run, absStart, absEnd) {
     // 0.1.54: the inference gets a stage timeout like every decode stage.
     // Sized off this window's audio, whether the worker is cold, and the
     // session's measured compute-only rtf, so a slow machine is never cut off.
-    return withStageTimeout(transcribeInWorker(effectiveModelId, float16k, windowTranscribeOptions(absEnd - absStart)), 'whisper inference [' + absStart.toFixed(2) + ',' + absEnd.toFixed(2) + ')', inferenceTimeoutMsFor(absEnd - absStart, isColdInference, s.lastKnownRtf));
+    // 0.1.67: priced per call (pricedAudioS), as lastKnownRtf is, since a
+    // short window costs about what a full one does.
+    return withStageTimeout(transcribeInWorker(effectiveModelId, float16k, windowTranscribeOptions(absEnd - absStart)), 'whisper inference [' + absStart.toFixed(2) + ',' + absEnd.toFixed(2) + ')', inferenceTimeoutMsFor(globalThis.PMPace.pricedAudioS(absEnd - absStart), isColdInference, s.lastKnownRtf));
     });
   } catch (e) {
     if (e && e.isCancelledWhileQueued) {
@@ -1876,6 +1883,7 @@ async function transcribeWindow(s, run, absStart, absEnd) {
     }
   }
   s.hangAttempts.delete(inferenceHangKey); // the inference returned: clear any prior hang count for this span
+  workerInferencesDone++;
   const transcribeMs = performance.now() - tTranscribeStart;
   // 0.1.43: report the warm-up evidence for the first few inferences of
   // each worker instance, then go quiet. Bounded on purpose: this exists to
@@ -1961,7 +1969,9 @@ async function transcribeWindow(s, run, absStart, absEnd) {
   // "last known" compute-only rtf so the NEXT cold window (a future seek)
   // can size itself to actually outrun the playhead. Simple last-value,
   // not an average - the aim-ahead math already clamps it to a sane range.
-  s.lastKnownRtf = computeMs / 1000 / audioDurationS;
+  // 0.1.67: per full-window call (pricedAudioS), the basis the inference
+  // timeout is quoted on. Raw, a 2.11 s window at 8977 ms read as rtf 4.25.
+  s.lastKnownRtf = computeMs / 1000 / globalThis.PMPace.pricedAudioS(audioDurationS);
   // Accounting fix (0.1.11): `rtf` used to be transcribeMs-only (the model
   // call's own throughput) while the `wallMs` logged right alongside it in
   // [PM-WINDOW] is the FULL time since transcribeWindow started, including
