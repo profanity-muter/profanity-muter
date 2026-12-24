@@ -151,23 +151,9 @@
 //                                plaintext password is never stored. It
 //                                is a deterrent, not security - see
 //                                shared/lock.js's header.
-//   pm_devlogVerbose  boolean  default false - when true, the persistent
-//                                dev log (shared/devlog.js, key pm_devlog
-//                                in chrome.storage.LOCAL) also stores each
-//                                analyzed window's FULL transcript text,
-//                                not just its matched words. Off by
-//                                default for privacy (a verbatim
-//                                transcript of everything watched) and
-//                                size (transcripts dominate the log's
-//                                256KB budget). Owned entirely by
-//                                shared/devlog.js, which reads it
-//                                directly - it is deliberately NOT in
-//                                this file's STORAGE_KEYS and NOT part of
-//                                the PMWordlist.settings contract: it is
-//                                a debugging escape hatch with no popup
-//                                UI, set from the extension console with
-//                                chrome.storage.sync.set({pm_devlogVerbose:
-//                                true}), not a user-facing setting.
+//   pm_devlogVerbose  retired in 0.1.67 (window text is now recorded by
+//                                default, bounded; see shared/devlog.js).
+//                                A value left in sync storage is ignored.
 //   pm_padding        "tight" | "normal" | "wide"  default "normal" -
 //                                how much surrounding audio the mute
 //                                interval pads around a matched word.
@@ -189,8 +175,8 @@
 //              debug log" button. Not read or written by this file - see
 //              shared/devlog.js's header for the full Entry schema and
 //              the reasoning behind what it does and doesn't store (it
-//              never stores the word list, and only stores transcripts
-//              when pm_devlogVerbose is on).
+//              never stores the word list; 0.1.67: it keeps the recognized
+//              text of the newest videos, bounded).
 //
 // This file is written so the pure matching logic works with zero
 // dependency on chrome.* - see PMWordlistCore below - so it can be

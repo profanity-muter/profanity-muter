@@ -81,9 +81,9 @@
   //
   // The BEFORE and AFTER text are handed over whole; devlog.js reduces
   // them to just the words that changed (PMDevlogCore.diffCensored) and
-  // stores nothing else - persisting whole caption segments would amount
-  // to keeping a transcript of every video watched, which is exactly what
-  // the pm_devlogVerbose flag exists to gate for the audio side.
+  // stores nothing else - whole caption segments would be a second, unbounded
+  // transcript; the audio side's window text (bounded) already says what
+  // was said.
   function logCensorEvent(original, censored) {
     var d = (typeof globalThis !== "undefined" && globalThis.PMDevlog) || null;
     if (!d || typeof d.logCaptionCensor !== "function") return;

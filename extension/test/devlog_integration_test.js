@@ -2,7 +2,7 @@
 // Node tests for shared/devlog.js's BROWSER WIRING - the half that
 // devlog_test.js deliberately doesn't touch: the in-memory current entry,
 // the batched read-modify-write against chrome.storage.local, the
-// pm_devlogVerbose gate, and the pre-session error buffer.
+// window text bounds, and the pre-session error buffer.
 //
 // Same approach as the wordlist integration tests (CENSOR_NOTES.md "Test
 // results"): stub `chrome` and `window` on globalThis BEFORE requiring the
@@ -170,28 +170,29 @@ test("a video's entry captures settings, windows, gaps, captions and errors", ()
   assert.strictEqual(e.errors[0].t, 61.5);
 });
 
-test("transcripts are withheld unless pm_devlogVerbose is on", () => {
-  PMDevlog.startVideo("vid-quiet", {});
-  PMDevlog.logWindow({ t0: 0, t1: 10, transcriptWordCount: 3, text: "one two three" });
+test("window text is kept (0.1.67), capped per video, and only in the 3 newest videos", () => {
+  PMDevlog.startVideo("vid-t0", {});
+  PMDevlog.logWindow({ t0: 0, t1: 10, transcriptWordCount: 3, text: "one {damn} three" });
   PMDevlog.flushNow();
-  assert.strictEqual("text" in storedLog().videos[0].windows[0], false);
-
-  // Flip the sync-storage flag the way the popup/console would; the module
-  // picks it up through its own onChanged listener.
-  assert.ok(changeListeners.length > 0, "devlog.js must register a sync onChanged listener");
-  changeListeners.forEach(function (fn) {
-    fn({ pm_devlogVerbose: { newValue: true } }, "sync");
-  });
-  PMDevlog.startVideo("vid-loud", {});
-  PMDevlog.logWindow({ t0: 0, t1: 10, transcriptWordCount: 3, text: "one two three" });
+  assert.strictEqual(storedLog().videos[0].windows[0].text, "one {damn} three");
+  // Per-video cap: the oldest windows lose their text, the windows stay.
+  for (let i = 1; i <= 30; i++) PMDevlog.logWindow({ t0: i * 10, t1: i * 10 + 10, transcriptWordCount: 100, text: "y".repeat(1000) });
+  assert.strictEqual(PMDevlog._current().windows.length, 31);
+  assert.ok(PMDevlog._current().windows.filter((w) => w.text).length <= 20);
+  assert.ok(PMDevlog._current().windows[30].text);
+  for (let v = 1; v <= 3; v++) {
+    PMDevlog.startVideo("vid-t" + v, {});
+    PMDevlog.logWindow({ t0: 0, t1: 10, transcriptWordCount: 1, text: "w" + v });
+  }
   PMDevlog.flushNow();
-  const videos = storedLog().videos;
-  assert.strictEqual(videos[videos.length - 1].windows[0].text, "one two three");
+  const vids = storedLog().videos;
+  assert.deepStrictEqual(vids.map((x) => x.windows.some((w) => w.text)), [false, true, true, true]);
+  assert.strictEqual(vids[0].textDropped, true);
+});
 
-  // Put it back so later tests see the default.
-  changeListeners.forEach(function (fn) {
-    fn({ pm_devlogVerbose: { newValue: false } }, "sync");
-  });
+test("no pm_devlogVerbose gate is left: sync storage is not consulted", () => {
+  assert.strictEqual(changeListeners.length, 0);
+  assert.strictEqual(PMDevlog._verbose, undefined);
 });
 
 test("zero-length gaps are dropped rather than recorded", () => {

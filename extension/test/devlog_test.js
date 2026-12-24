@@ -33,8 +33,7 @@ function test(name, fn) {
 }
 
 // Build an entry whose serialized size is dominated by `windowCount`
-// windows, each carrying a chunk of transcript text (the verbose-mode
-// worst case, and the shape the size guard is written against).
+// windows, each carrying a chunk of transcript text (textLen 0: none).
 function bigEntry(videoId, windowCount, textLen) {
   const entry = PMDevlogCore.createEntry({
     videoId: videoId,
@@ -128,10 +127,11 @@ test("normalizeWindow rounds timestamps to 2dp and keeps matches + intervals", (
   assert.deepStrictEqual(w.muteIntervals, [{ start: 14.78, end: 15.62 }]);
 });
 
-test("normalizeWindow omits transcript text unless verbose", () => {
-  const src = { t0: 0, t1: 10, transcriptWordCount: 2, text: "hello there" };
-  assert.strictEqual("text" in PMDevlogCore.normalizeWindow(src, false), false);
-  assert.strictEqual(PMDevlogCore.normalizeWindow(src, true).text, "hello there");
+test("normalizeWindow keeps window text (0.1.67) and omits an absent or empty one", () => {
+  const src = { t0: 0, t1: 10, transcriptWordCount: 2, text: "hello {damn} there" };
+  assert.strictEqual(PMDevlogCore.normalizeWindow(src).text, "hello {damn} there");
+  assert.strictEqual("text" in PMDevlogCore.normalizeWindow({ t0: 0, t1: 10, text: "" }), false);
+  assert.strictEqual("text" in PMDevlogCore.normalizeWindow({ t0: 0, t1: 10 }), false);
 });
 
 test("normalizeWindow tolerates a window with no matches at all", () => {
@@ -212,7 +212,7 @@ test("enforceSizeCap is a no-op for a log already under budget", () => {
 
 test("enforceSizeCap drops the OLDEST videos first and brings the log under budget", () => {
   let log = PMDevlogCore.emptyLog();
-  for (let i = 0; i < 10; i++) log.videos.push(bigEntry("v" + i, 40, 800));
+  for (let i = 0; i < 10; i++) log.videos.push(bigEntry("v" + i, 250, 0));
   assert.ok(
     PMDevlogCore.serializedSize(log) > PMDevlogCore.MAX_BYTES,
     "fixture must start over the 256KB budget"
@@ -229,20 +229,74 @@ test("enforceSizeCap drops the OLDEST videos first and brings the log under budg
 test("enforceSizeCap never drops the newest video whole, trimming its oldest windows instead", () => {
   let log = PMDevlogCore.emptyLog();
   // A single video far over the cap by itself: video-dropping can't help.
-  log.videos.push(bigEntry("only", 400, 900));
+  log.videos.push(bigEntry("only", 2500, 0));
   assert.ok(PMDevlogCore.serializedSize(log) > PMDevlogCore.MAX_BYTES);
   const capped = PMDevlogCore.enforceSizeCap(log, PMDevlogCore.MAX_BYTES);
   assert.strictEqual(capped.videos.length, 1);
   assert.strictEqual(capped.videos[0].videoId, "only");
   assert.ok(PMDevlogCore.serializedSize(capped) <= PMDevlogCore.MAX_BYTES);
-  assert.ok(capped.videos[0].windows.length < 400, "windows must have been trimmed");
+  assert.ok(capped.videos[0].windows.length < 2500, "windows must have been trimmed");
   assert.strictEqual(capped.videos[0].truncated, true);
   // The OLDEST windows went; the newest (t0 = 3990) is still there.
   assert.strictEqual(
     capped.videos[0].windows[capped.videos[0].windows.length - 1].t0,
-    3990
+    24990
   );
   assert.ok(capped.videos[0].windows[0].t0 > 0, "oldest windows must be the ones dropped");
+});
+
+// ---- 0.1.67: window text bounds --------------------------------------------
+
+test("enforceSizeCap sheds window text, oldest video first, before any video or window", () => {
+  const log = PMDevlogCore.emptyLog();
+  for (let i = 0; i < 10; i++) log.videos.push(bigEntry("v" + i, 60, 600));
+  const before = PMDevlogCore.serializedSize(log);
+  assert.ok(before > PMDevlogCore.MAX_BYTES, "fixture must start over budget");
+  const capped = PMDevlogCore.enforceSizeCap(log, PMDevlogCore.MAX_BYTES);
+  assert.ok(PMDevlogCore.serializedSize(capped) <= PMDevlogCore.MAX_BYTES);
+  assert.strictEqual(capped.videos.length, 10, "no video dropped while text was left to shed");
+  capped.videos.forEach((v) => assert.strictEqual(v.windows.length, 60));
+  assert.strictEqual(capped.videos[0].textDropped, true);
+  assert.ok(!("text" in capped.videos[0].windows[59]));
+  assert.ok(capped.videos[9].windows[0].text, "the newest video keeps its text");
+  assert.ok(!capped.videos[9].truncated && !capped.videos[9].textDropped);
+});
+
+test("dropText keeps the newest windows' text within the per-video cap", () => {
+  const e = bigEntry("long", 50, 1000); // 50K chars of text
+  PMDevlogCore.dropText(e, PMDevlogCore.MAX_TEXT_CHARS);
+  const kept = e.windows.filter((w) => w.text).length;
+  assert.strictEqual(kept, 20);
+  assert.ok(e.windows[49].text && !e.windows[29].text, "oldest windows lose their text first");
+  assert.strictEqual(e.textDropped, true);
+  assert.strictEqual(e.windows.length, 50, "the windows themselves stay");
+});
+
+test("limitTextVideos keeps text only in the newest TEXT_VIDEOS entries", () => {
+  const log = PMDevlogCore.emptyLog();
+  for (let i = 0; i < 5; i++) log.videos.push(bigEntry("v" + i, 2, 10));
+  PMDevlogCore.limitTextVideos(log, PMDevlogCore.TEXT_VIDEOS);
+  const withText = log.videos.map((v) => v.windows.some((w) => w.text));
+  assert.deepStrictEqual(withText, [false, false, true, true, true]);
+  assert.strictEqual(log.videos[0].textDropped, true);
+  assert.strictEqual(PMDevlogCore.TEXT_VIDEOS, 3);
+});
+
+test("a 20-minute talk fits whole: size of one entry with text", () => {
+  // ~145 words a minute (soak logs), 18 s windows: 67 windows of ~43 words.
+  const words = "we were talking about the {damn} garden and how it grows over time".split(" ");
+  const e = PMDevlogCore.createEntry({ videoId: "talk20" });
+  for (let i = 0; i < 67; i++) {
+    const t = [];
+    for (let k = 0; k < 43; k++) t.push(words[(i + k) % words.length]);
+    e.windows.push(PMDevlogCore.normalizeWindow({ t0: i * 18, t1: i * 18 + 18, transcriptWordCount: 43, text: t.join(" ") }));
+  }
+  const textChars = e.windows.reduce((n, w) => n + w.text.length, 0);
+  PMDevlogCore.dropText(e, PMDevlogCore.MAX_TEXT_CHARS);
+  assert.ok(!e.textDropped, "a 20-minute talk (" + textChars + " chars) must keep all its text");
+  const kb = PMDevlogCore.serializedSize({ version: 1, videos: [e] }) / 1024;
+  console.log("      20-minute talk: text " + (textChars / 1024).toFixed(1) + "KB, entry " + kb.toFixed(1) + "KB");
+  assert.ok(kb < 30);
 });
 
 test("enforceSizeCap keeps captionCount even when caption events get trimmed", () => {

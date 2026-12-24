@@ -994,8 +994,10 @@
       try { text = JSON.stringify(out); } catch (e) { setStatus("Copy failed"); return; }
       if (!navigator.clipboard || !navigator.clipboard.writeText) { setStatus("Clipboard unavailable"); return; }
       var n = out.videos.length;
+      // 0.1.67: say so when the copy carries recognized speech (window text).
+      var said = out.videos.some(function (v) { return (v.windows || []).some(function (w) { return w && w.text; }); });
       navigator.clipboard.writeText(text).then(
-        function () { setStatus("Debug log copied (" + n + " videos" + (mem ? ", memory timeline" : "") + ")"); },
+        function () { setStatus("Debug log copied (" + n + " videos" + (mem ? ", memory timeline" : "") + (said ? ", includes what was said" : "") + ")"); },
         function () { setStatus("Copy failed"); }
       );
     });

@@ -34,10 +34,10 @@
 // The debug log is included ONLY on an explicit, visible checkbox, and
 // the report records that decision either way (`debugLogIncluded`), so
 // whoever reads it can tell "no log" from "log withheld". The log's own
-// contents are already privacy-shaped by shared/devlog.js - matched words
-// and timings, settings, never full transcripts unless the user
-// deliberately turned on pm_devlogVerbose - and the UI says exactly that
-// next to the checkbox rather than asking for blind consent.
+// contents are shaped by shared/devlog.js - matched words and timings,
+// settings, and (0.1.67) the recognized text of the most recently watched
+// videos - and the UI says exactly that next to the checkbox rather than
+// asking for blind consent. The mail body stays counts only (Tier 1 below).
 
 (function (root) {
   "use strict";
@@ -82,6 +82,21 @@
     }
   }
 
+  // A copy of a devlog entry with no window text.
+  function withoutText(entry) {
+    if (!entry || !Array.isArray(entry.windows)) return entry;
+    var copy = {};
+    for (var k in entry) copy[k] = entry[k];
+    copy.windows = entry.windows.map(function (w) {
+      if (!w || !("text" in w)) return w;
+      var c = {};
+      for (var f in w) if (f !== "text") c[f] = w[f];
+      return c;
+    });
+    if (entry.windows.some(function (w) { return w && "text" in w; })) copy.textDropped = true;
+    return copy;
+  }
+
   // Trim a devlog to fit. Returns {devlog, truncated, videosIncluded,
   // originalVideos, originalBytes}. Never throws, and never returns
   // something unserializable - a log we can't measure is dropped
@@ -102,6 +117,21 @@
     if (originalBytes <= maxBytes) {
       return {
         devlog: devlog,
+        truncated: false,
+        videosIncluded: videos.length,
+        originalVideos: videos.length,
+        originalBytes: originalBytes
+      };
+    }
+    // 0.1.67: window text goes before any video does, oldest video first,
+    // on copies (the page keeps the original for "copy again").
+    var noText = videos.slice();
+    for (var v = 0; v < noText.length && serializedSize({ version: devlog.version, videos: noText }) > maxBytes; v++) {
+      noText[v] = withoutText(noText[v]);
+    }
+    if (serializedSize({ version: devlog.version, videos: noText }) <= maxBytes) {
+      return {
+        devlog: { version: devlog.version, videos: noText },
         truncated: false,
         videosIncluded: videos.length,
         originalVideos: videos.length,

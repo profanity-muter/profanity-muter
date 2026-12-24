@@ -80,9 +80,20 @@
 //                                               media time it starts at
 //     muteIntervals:       [{start, end}]     - the PADDED intervals those
 //                                               matches produced
-//     text?:               string  - full transcript, ONLY when
-//                                    pm_devlogVerbose is on (see below)
+//     text?:               string  - 0.1.67: the recognized words as the
+//                                    matcher saw them (after loop collapse
+//                                    and overlap dedupe), space-joined, each
+//                                    matched word wrapped in {braces}.
+//                                    Absent when filtering is off. Bounded:
+//                                    see MAX_TEXT_CHARS / TEXT_VIDEOS. A
+//                                    loop collapse is recorded in `errors`
+//                                    as [PM-HALLUCINATION] with the window
+//                                    span, the phrase and the repeat count.
 //   }
+//
+//   textDropped: true (0.1.67) on an entry once any window text was
+//                dropped by the caps below, so a missing text never reads
+//                as "nothing was said".
 //
 //   Gap = {start, end, mode, reason?, open?}  - a period during which playback advanced
 //                               while the playhead was NOT covered by any
@@ -99,31 +110,20 @@
 //
 //   CaptionEvent = {t, original, censored}  - one word actually rewritten
 //                               in the caption DOM, at media time `t`.
-//                               Per-WORD, not per-segment: storing whole
-//                               caption segments would put a transcript of
-//                               the video in storage, which is exactly what
-//                               the verbose flag exists to gate.
+//                               Per-WORD, not per-segment: the audio
+//                               transcript (Window.text) already says
+//                               what was said, and only once.
 //
 //   ErrorEvent = {t, wall, text} - `t` is media time (or null if unknown),
 //                               `wall` is Date.now().
 //
-// Storage schema (chrome.storage.sync):
-//   pm_devlogVerbose  boolean  default false - when true, each Window also
-//                     carries its full `text` transcript. Off by default
-//                     for two reasons, in this order: (1) privacy - a
-//                     verbatim transcript of everything watched is a very
-//                     different thing to leave sitting in storage than a
-//                     list of matched profanity, and (2) size - transcripts
-//                     dominate the 256KB budget and would evict the
-//                     structural evidence that actually answers the "why
-//                     did X get through" question. There is no popup UI for
-//                     this key on purpose: it is a debugging escape hatch,
-//                     set deliberately from the extension console with
-//                     `chrome.storage.sync.set({pm_devlogVerbose: true})`.
-//
-// Ownership note: this key is read directly here rather than being added to
-// shared/wordlist.js's STORAGE_KEYS/PMWordlist.settings contract, because
-// it is not a user-facing setting and nothing else needs to see it.
+// 0.1.67: window text is recorded by default (it was behind a console-only
+// pm_devlogVerbose flag, now retired), because without it a miss cannot be
+// told apart as "misheard" vs "not matched" vs "never analyzed". It stays in
+// this local record and leaves the device only in a report the user copies
+// or sends. Size is bounded so it can never push out what was here before:
+// MAX_TEXT_CHARS per video, text only in the TEXT_VIDEOS newest videos, and
+// the size guard sheds text before anything else.
 //
 // Like shared/wordlist.js, this file is written so the pure logic works
 // with zero dependency on chrome.* - see PMDevlogCore below - so it can be
@@ -168,6 +168,13 @@
   // error - the pipeline failing to come up at all - would be the one class
   // that never makes it into the log.
   var MAX_PENDING_ERRORS = 20;
+  // 0.1.67: window text caps. A 20-minute talk at ~145 words a minute is
+  // ~15K characters (soak logs), so 20K holds about 25 minutes of steady
+  // speech per video; past that the OLDEST windows lose their text first.
+  // Only the 3 newest videos keep text (the report's TRUNCATE_TO_VIDEOS), so
+  // text adds at most ~60KB to the log.
+  var MAX_TEXT_CHARS = 20000;
+  var TEXT_VIDEOS = 3;
 
   // ---- flush batching ----------------------------------------------------
   // chrome.storage.local has a write budget and this module is fed from an
@@ -275,8 +282,8 @@
     }
   }
 
-  // Size guard. Drop order, per spec: oldest VIDEOS first, then oldest
-  // WINDOWS within the oldest surviving video.
+  // Size guard. Drop order, per spec: window TEXT first (0.1.67), then
+  // oldest VIDEOS, then oldest WINDOWS within the oldest surviving video.
   //
   // The video-dropping phase deliberately stops at one video rather than
   // emptying the ring: the newest entry is the video the user is watching
@@ -284,8 +291,7 @@
   // is never dropped whole - it gets trimmed from the inside instead.
   //
   // Within-entry trimming walks oldest-video-first and, inside each,
-  // drops the oldest windows (the largest field by far, especially in
-  // verbose mode) before falling back to the other lists. Any entry that
+  // drops the oldest windows (the largest field by far) before falling back to the other lists. Any entry that
   // loses anything is stamped `truncated: true` so a reader can never
   // mistake a trimmed entry for a complete one.
   //
@@ -299,6 +305,13 @@
     var out = normalizeLog(log);
     if (serializedSize(out) <= maxBytes) return out;
 
+    // Phase 0 (0.1.67): window text goes first, oldest video first, so it
+    // never evicts anything the log held before it existed.
+    for (var v = 0; v < out.videos.length && serializedSize(out) > maxBytes; v++) {
+      dropText(out.videos[v], 0);
+    }
+    if (serializedSize(out) <= maxBytes) return out;
+
     // Phase 1: oldest videos first, down to a single (newest) entry.
     while (out.videos.length > 1 && serializedSize(out) > maxBytes) {
       out.videos.shift();
@@ -306,10 +319,9 @@
     if (serializedSize(out) <= maxBytes) return out;
 
     // Phase 2: oldest windows within the oldest surviving video, then the
-    // remaining lists, then (only if a single entry is somehow still over
-    // budget with everything trimmed) the verbose transcripts are already
-    // gone with their windows, so there is nothing left to shed and we
-    // return the smallest form we can produce.
+    // remaining lists; if a single entry is somehow still over budget with
+    // everything trimmed, there is nothing left to shed and we return the
+    // smallest form we can produce.
     var guard = 0;
     while (serializedSize(out) > maxBytes && guard++ < 100000) {
       var trimmed = false;
@@ -348,7 +360,28 @@
     return Math.round(n * 100) / 100;
   }
 
-  function normalizeWindow(w, verbose) {
+  // Drop window text, oldest windows first, until the entry's text fits in
+  // `maxChars` (0: drop it all). Marks the entry textDropped. In place.
+  function dropText(entry, maxChars) {
+    var ws = (entry && entry.windows) || [];
+    var total = 0;
+    for (var i = 0; i < ws.length; i++) if (ws[i] && ws[i].text) total += ws[i].text.length;
+    for (var j = 0; j < ws.length && total > maxChars; j++) {
+      if (!ws[j] || !ws[j].text) continue;
+      total -= ws[j].text.length;
+      delete ws[j].text;
+      entry.textDropped = true;
+    }
+  }
+
+  // Text only in the TEXT_VIDEOS newest entries of a (merged) log. In place.
+  function limitTextVideos(log, keep) {
+    var vs = log.videos;
+    for (var i = 0; i < vs.length - keep; i++) dropText(vs[i], 0);
+    return log;
+  }
+
+  function normalizeWindow(w) {
     w = w || {};
     var matches = [];
     var rawMatches = w.matches || [];
@@ -367,7 +400,7 @@
       matches: matches,
       muteIntervals: intervals
     };
-    if (verbose && typeof w.text === "string" && w.text) out.text = w.text;
+    if (typeof w.text === "string" && w.text) out.text = w.text;
     return out;
   }
 
@@ -405,6 +438,10 @@
     MAX_CAPTIONS: MAX_CAPTIONS,
     MAX_ERRORS: MAX_ERRORS,
     MAX_BYTES: MAX_BYTES,
+    MAX_TEXT_CHARS: MAX_TEXT_CHARS,
+    TEXT_VIDEOS: TEXT_VIDEOS,
+    dropText: dropText,
+    limitTextVideos: limitTextVideos,
     emptyLog: emptyLog,
     normalizeLog: normalizeLog,
     createEntry: createEntry,
@@ -428,7 +465,6 @@
   // the whole log clobbering the other's, and it means this module holds
   // O(one video) of memory regardless of how long the browser session runs.
   var current = null;
-  var verbose = false;
   var dirty = false;
   var flushTimer = null;
   var pendingErrors = [];
@@ -452,16 +488,6 @@
       chrome.storage.local &&
       typeof chrome.storage.local.get === "function" &&
       typeof chrome.storage.local.set === "function"
-    );
-  }
-
-  function hasSyncStorage() {
-    return (
-      typeof chrome !== "undefined" &&
-      chrome &&
-      chrome.storage &&
-      chrome.storage.sync &&
-      typeof chrome.storage.sync.get === "function"
     );
   }
 
@@ -511,9 +537,10 @@
       chrome.storage.local.get(["pm_devlog"], function (items) {
         try {
           if (chrome.runtime && chrome.runtime.lastError) return;
-          var merged = mergeEntry(items && items.pm_devlog, entry);
+          var merged = limitTextVideos(mergeEntry(items && items.pm_devlog, entry), TEXT_VIDEOS);
           merged = enforceSizeCap(merged, MAX_BYTES);
           if (entry.truncated) live.truncated = true;
+          if (entry.textDropped) live.textDropped = true;
           chrome.storage.local.set({ pm_devlog: merged }, function () {
             // Swallow lastError explicitly: reading it is what stops Chrome
             // logging "Unchecked runtime.lastError" noise into the very
@@ -594,7 +621,8 @@
 
   function logWindow(w) {
     if (!current) return;
-    pushCapped(current.windows, normalizeWindow(w, verbose), MAX_WINDOWS);
+    pushCapped(current.windows, normalizeWindow(w), MAX_WINDOWS);
+    dropText(current, MAX_TEXT_CHARS);
     markDirty();
   }
 
@@ -744,31 +772,6 @@
     markDirty();
   }
 
-  // ---- pm_devlogVerbose --------------------------------------------------
-  function loadVerbose() {
-    if (!hasSyncStorage()) return;
-    try {
-      chrome.storage.sync.get(["pm_devlogVerbose"], function (items) {
-        if (chrome.runtime && chrome.runtime.lastError) return;
-        verbose = !!(items && items.pm_devlogVerbose);
-      });
-    } catch (e) {
-      /* ignore */
-    }
-  }
-
-  if (hasSyncStorage() && chrome.storage.onChanged) {
-    try {
-      chrome.storage.onChanged.addListener(function (changes, areaName) {
-        if (areaName !== "sync") return;
-        if (changes.pm_devlogVerbose) verbose = !!changes.pm_devlogVerbose.newValue;
-      });
-    } catch (e) {
-      /* ignore */
-    }
-  }
-  loadVerbose();
-
   // Final flush when the page goes away. `pagehide` (not `unload`) for the
   // same reason content.js's stats flush uses it: it is the event that
   // actually fires on a bfcache-eligible navigation. content.js registers
@@ -800,8 +803,7 @@
     flushNow: flushNow,
     // exposed for tests/inspection; not part of the contract consumers use
     _core: PMDevlogCore,
-    _current: function () { return current; },
-    _verbose: function () { return verbose; }
+    _current: function () { return current; }
   };
 
   // Also expose the core for Node-based unit testing via module.exports,

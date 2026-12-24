@@ -597,6 +597,13 @@
     return { intervals: newIntervals, tokens: tokens, matched: matched };
   }
 
+  // 0.1.67: a window's words for the dev log, matched ones in {braces}.
+  function windowText(tokens) {
+    var out = [];
+    for (var i = 0; i < tokens.length; i++) out.push(tokens[i].matched ? '{' + tokens[i].word + '}' : tokens[i].word);
+    return out.join(' ');
+  }
+
   // Record raw tokens for the debug overlay (word strip near the playhead) -
   // separate from the mute schedule since it needs EVERY word, not just
   // matches. Deduped by word+roundedStart so overlap-region re-transcriptions
@@ -676,17 +683,17 @@
     // "why did word X get through on video Y": it says whether the window
     // covering X was ever analyzed at all, how many words the transcript
     // held, what matched in it, and which padded intervals those matches
-    // produced. The transcript TEXT itself is only stored when
-    // pm_devlogVerbose is on - devlog.js decides that, not this file.
+    // produced. 0.1.67: plus the words themselves as the matcher saw them,
+    // matched ones in {braces}, so a miss can be told apart as misheard vs
+    // not matched. Not recorded while filtering is off; devlog.js bounds it.
+    var logSt = currentSettings();
     devlog('logWindow', {
       t0: windowStartS,
       t1: windowEndS,
       transcriptWordCount: rawWords.length,
       matches: result.matched,
       muteIntervals: newIntervals,
-      text: rawWords
-        .map(function (w) { return w.word; })
-        .join(' ')
+      text: logSt.enabled && logSt.muteAudio ? windowText(result.tokens) : undefined
     });
 
     // Log the raw transcript text too, not just counts: background.js/

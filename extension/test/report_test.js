@@ -45,13 +45,12 @@ function makeDevlog(count, padBytes) {
       startedAt: NOW - (count - i) * 1000,
       version: "0.1.31",
       settings: { enabled: true, strictness: "strict" },
-      windows: padBytes
-        ? [{ t0: 0, t1: 10, transcriptWordCount: 5, matches: [], muteIntervals: [], text: "x".repeat(padBytes) }]
-        : [],
+      // Padded with diagnostics, not window text (0.1.67 sheds text first).
+      windows: padBytes ? [{ t0: 0, t1: 10, transcriptWordCount: 5, matches: [], muteIntervals: [] }] : [],
       gaps: [],
       captions: [],
       captionCount: 0,
-      errors: [],
+      errors: padBytes ? [{ t: 0, wall: 0, text: "x".repeat(padBytes) }] : [],
       truncated: false
     });
   }
@@ -191,6 +190,26 @@ test("the truncation threshold is honoured exactly at the boundary", () => {
   const over = { version: 1, videos: [1, 2, 3, 4].map((i) => ({ videoId: "v" + i, pad: "x".repeat(overBytes / 4) })) };
   assert.strictEqual(R.truncateDevlog(under).truncated, false);
   assert.strictEqual(R.truncateDevlog(over).truncated, true);
+});
+
+test("window text is left out, oldest video first, before any video is (0.1.67)", () => {
+  const devlog = makeDevlog(10, 15 * 1024); // ~150KB of diagnostics
+  devlog.videos.forEach((v) => { v.windows[0].text = "said ".repeat(4000); }); // +~20KB text each
+  assert.ok(R.serializedSize(devlog) > R.MAX_LOG_BYTES);
+  const t = R.truncateDevlog(devlog);
+  assert.strictEqual(t.truncated, false);
+  assert.strictEqual(t.videosIncluded, 10);
+  assert.ok(R.serializedSize(t.devlog) <= R.MAX_LOG_BYTES);
+  assert.strictEqual(t.devlog.videos[0].textDropped, true);
+  assert.ok(!("text" in t.devlog.videos[0].windows[0]));
+  assert.ok(t.devlog.videos[9].windows[0].text, "the newest video keeps its text");
+  assert.ok(devlog.videos[0].windows[0].text, "the page's own copy is untouched");
+});
+
+test("the consent text says the log carries what was said (0.1.67)", () => {
+  const html = require("fs").readFileSync(path.join(__dirname, "..", "report", "report.html"), "utf8").replace(/\s+/g, " ");
+  assert.ok(html.includes("the text of what was said in the last few videos you watched, as the extension heard it."));
+  assert.ok(!/not the transcripts/.test(html));
 });
 
 test("a custom maxLogBytes is respected (so the UI can preview the same verdict)", () => {
