@@ -11,7 +11,7 @@
 //  2. REALTIME FACTOR STATE MACHINE. Per completed window, compute RTF
 //     (work ms / audio ms). Sustained > 1.0 means muting cannot keep up:
 //     enter "busy", stop scheduling windows (back-off) except one probe a
-//     minute, leave when a probe comes in under 0.8.
+//     minute, leave when a probe comes in under 1.0 (keeps up again).
 //  3. CHRONIC VERDICT. A small per-video summary persisted by the service
 //     worker; 3 of the last 5 qualifying videos behind realtime means this
 //     computer cannot do the job, and audio filtering is auto-paused.
@@ -26,7 +26,12 @@
   var C = {
     BUSY_ENTER_RTF: 1.0,
     BUSY_ENTER_N: 3,
-    BUSY_EXIT_RTF: 0.8,
+    // 0.1.66: exit as soon as a probe keeps up. Was 0.8, which parked a
+    // machine steady at ~0.85 (keeping up) in back-off for good after one
+    // load spike (soak: probes 0.95, 1.34, never out). Hysteresis is in time
+    // and count instead: entering takes 3 slow windows in a row and back-off
+    // lasts at least one PROBE_EVERY_MS, so it cannot flap window to window.
+    BUSY_EXIT_RTF: 1.0,
     BUSY_EXIT_N: 1, // probes are 60s apart, so one good probe is the evidence
     PROBE_EVERY_MS: 60000,
     MIN_AUDIO_S: 3, // tail windows are dominated by fixed overhead; ignore them
@@ -43,9 +48,8 @@
     AHEAD_WAIT_WINDOWS: 2, // see shouldWaitForFullWindow
     // 0.1.65 setup speed check (see speedVerdict). The ratio is pure Whisper
     // inference ms for one 18 s window / 18000. A real window's RTF also pays
-    // for demux + resample, so "ok" stops a clear 0.1 below BUSY_EXIT_RTF:
-    // a machine measured above 0.7 would, once busy, struggle to bring a
-    // probe in under 0.8 and so could stay stuck in back-off.
+    // for demux + resample, and other load comes and goes, so "ok" stops a
+    // clear 0.3 below BUSY_EXIT_RTF.
     SPEED_OK_MAX: 0.7,
     SPEED_TOO_SLOW_RTF: 1.0, // = BUSY_ENTER_RTF: above this, muting cannot keep up even with nothing else running
     SPEED_MIN_MEM_GB: 2, // navigator.deviceMemory at or below this: the model alone needs more than 1 GB, do not load it

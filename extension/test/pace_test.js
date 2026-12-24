@@ -173,15 +173,95 @@ test("cold windows and tiny tail windows are ignored", () => {
   assert.strictEqual(p.state(), "ok");
 });
 
-test("busy exits only below 0.8 (hysteresis): 0.9 stays busy, 0.7 recovers", () => {
+test("busy exits on a probe that keeps up (< 1.0); 1.0 and above stay busy", () => {
   const p = P.createPace();
   for (let i = 0; i < 3; i++) p.onWindow(win(2), i);
   assert.strictEqual(p.state(), "busy");
-  assert.strictEqual(p.onWindow(win(0.9), 100).changed, false);
+  assert.strictEqual(p.onWindow(win(1.0), 100).changed, false);
+  assert.strictEqual(p.onWindow(win(1.2), 150).changed, false);
   assert.strictEqual(p.state(), "busy");
-  const r = p.onWindow(win(0.7), 200);
+  const r = p.onWindow(win(0.95), 200);
   assert.strictEqual(r.changed, true);
   assert.strictEqual(r.to, "ok");
+});
+
+// Back-off simulation: the offscreen loop runs windows back to back (each
+// takes rtf * 18 s), and while busy only allowWindow() lets a probe through.
+// rtfAt(i) is the RTF of the i-th window actually run.
+function simulate(rtfAt, maxWindows) {
+  const p = P.createPace();
+  let t = 0, i = 0, enters = 0, exits = 0, busyMs = 0, busySince = null;
+  const busySpells = [];
+  while (i < maxWindows) {
+    if (!p.allowWindow(t)) { t += 1000; continue; }
+    const rtf = rtfAt(i++);
+    t += rtf * 18000;
+    const r = p.onWindow(win(rtf), t);
+    if (r.changed && r.to === "busy") { enters++; busySince = t; }
+    if (r.changed && r.to === "ok") { exits++; busySpells.push(t - busySince); busyMs += t - busySince; busySince = null; }
+  }
+  return { state: p.state(), enters, exits, busySpells, windows: i, endT: t };
+}
+
+test("soak replay P_c_new: steady ~0.85, a 3-window spike, then probes 0.95 and 1.34 exits back-off", () => {
+  // Full-window RTFs from the run, last 12 windows before the spike, the
+  // spike (1.154, 1.071, 1.005 entered back-off at 1139 s), then the probes.
+  const seq = [0.893, 0.898, 0.847, 0.702, 0.928, 0.765, 0.987, 0.938, 0.969, 1.154, 1.071, 1.005, 0.947, 1.341];
+  const p = P.createPace();
+  let t = 0, entered = false;
+  for (let i = 0; i < 12; i++) {
+    const r = p.onWindow(win(seq[i]), (t += 17000));
+    if (r.to === "busy") entered = true;
+  }
+  assert.ok(entered && p.state() === "busy", "the spike still enters back-off");
+  t += 60000;
+  assert.strictEqual(p.allowWindow(t), true, "probe at 60 s");
+  const r = p.onWindow(win(seq[12]), (t += 17000));
+  assert.strictEqual(r.to, "ok", "probe 0.947 exits (was trapped under the 0.8 rule)");
+  p.onWindow(win(seq[13]), (t += 24000));
+  assert.strictEqual(p.state(), "ok", "one slow window after exit does not re-enter");
+});
+
+test("0.85-steady machine with a 3-window spike recovers at the first probe", () => {
+  const rtfAt = (i) => (i >= 20 && i < 23 ? 1.3 : 0.85);
+  const r = simulate(rtfAt, 60);
+  assert.strictEqual(r.enters, 1);
+  assert.strictEqual(r.exits, 1);
+  assert.strictEqual(r.state, "ok");
+  assert.ok(r.busySpells[0] >= P.C.PROBE_EVERY_MS && r.busySpells[0] < P.C.PROBE_EVERY_MS + 25000, "one probe: " + r.busySpells[0]);
+});
+
+test("1.4 machine (25 s per 18 s window) enters back-off and stays there", () => {
+  const r = simulate(() => 25 / 18, 40);
+  assert.strictEqual(r.enters, 1);
+  assert.strictEqual(r.exits, 0);
+  assert.strictEqual(r.state, "busy");
+  // 3 windows to enter, then one probe a minute: the rest of 40 windows took ~37 minutes
+  assert.ok(r.endT > 37 * 60000, "probes are a minute apart: " + r.endT);
+});
+
+test("1.4 machine still trips the chronic verdict through the same summary", () => {
+  const p = P.createPace();
+  let t = 0;
+  for (let i = 0; i < 10; i++) { t += 60000; p.allowWindow(t); p.onWindow(win(25 / 18), t); }
+  const v = p.video();
+  assert.strictEqual(v.behindFrac, 1);
+  let h = [];
+  for (const id of ["a", "b", "c"]) h = P.upsertHistory(h, P.videoEntry(id, v, 1));
+  assert.strictEqual(P.chronicVerdict(h).tripped, true);
+});
+
+test("borderline 0.95-1.05 machine: back-off flaps but each spell lasts a probe interval and entries are 3+ windows apart", () => {
+  // Worst case for flapping: three slow windows, then a good probe, forever.
+  const worst = (i) => (i % 4 === 3 ? 0.95 : 1.05);
+  const r = simulate(worst, 400);
+  assert.ok(r.enters >= 90 && r.exits >= 90, "flaps: " + r.enters);
+  for (const ms of r.busySpells) assert.ok(ms >= P.C.PROBE_EVERY_MS, "spell " + ms);
+  // At most one entry per (3 windows + 60 s): about a third of wall time
+  // is analyzed, never a window-by-window toggle.
+  assert.ok(r.enters <= r.endT / (3 * 0.95 * 18000 + P.C.PROBE_EVERY_MS) + 1);
+  // A deterministic alternating 0.95/1.05 never gets 3 slow in a row: never enters.
+  assert.strictEqual(simulate((i) => (i % 2 ? 1.05 : 0.95), 400).enters, 0);
 });
 
 test("exit can require several windows when configured", () => {
