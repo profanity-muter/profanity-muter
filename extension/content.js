@@ -510,6 +510,13 @@
     devlog('setOpenGap', key, null); // the closed record replaces the checkpoint
   }
 
+  // Same check as capture.js's [PM-AD-SKIP] (that file runs in the page's
+  // world, so it cannot be shared).
+  function isAdShowing() {
+    var player = document.getElementById('movie_player');
+    return !!(player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting')));
+  }
+
   function trackDevlogGap(t, playing, uncovered, mode, reason) {
     if (!session) return;
     var key = reason === undefined ? 'devlogGap' : 'devlogGapSuspended';
@@ -3179,9 +3186,13 @@
       // var earlier in this function, which folds in settings.safeMode and
       // so is always false in "play" mode: the mode whose leak this exists
       // to measure.
-      trackDevlogGap(t, !video.paused, playheadUncovered, settings.catchupMode);
+      // 0.1.67: a preroll/midroll ad plays in this same <video> from time 0,
+      // so ad playback counts as not playing here: an open gap closes where
+      // the content left off and none opens on ad time. Logging only.
+      var gapPlaying = !video.paused && !isAdShowing();
+      trackDevlogGap(t, gapPlaying, playheadUncovered, settings.catchupMode);
       var suspendedWhy = suspendReason();
-      trackDevlogGap(t, !video.paused, suspendedWhy !== null && !isCovered(t), settings.catchupMode, suspendedWhy);
+      trackDevlogGap(t, gapPlaying, suspendedWhy !== null && !isCovered(t), settings.catchupMode, suspendedWhy);
 
       var playheadHasCapturedAudio = false;
       for (var pbi = 0; pbi < session.bufferedRanges.length; pbi++) {
