@@ -3836,9 +3836,19 @@ heard. A respawned worker could be reported as hung on its first window.
   at 10446 ms now gets 31 s instead of the 20 s floor. The 75 s cap stays.
 - **verify:speedcheck.** The slow case duty-cycles the extension renderer
   (SIGSTOP/SIGCONT, 16% of each 100 ms) instead of `taskpolicy -b`.
-- **Known open.** Preroll ads play in the main `<video>` from 0, so each one
-  is recorded as an ordinary gap starting at 0 (e.g. (0,6.0), (0,5.4) before
-  the video's own (0,8.5)).
+- **Report consent text.** The report page now says the log holds the
+  titles of the last 10 videos (devlog `MAX_VIDEOS`, `Entry.title`).
+- **Report while locked.** With `pm_lock` set, the report page shows "Unlock
+  the extension to include the debug log." instead of the tick box, leaves
+  the log and video details out of the clipboard and mail, and notes "Debug
+  log withheld: the extension was locked." Only the unlocked popup unlocks
+  it: at click time it writes `pm_reportUnlocked` (Date.now()) to
+  `chrome.storage.session`, which the page removes on read and honours for
+  30 s (`PMReport.isLogLocked`). Typing the URL gets the locked page.
+- **Ad gaps.** While `#movie_player` has `ad-showing`/`ad-interrupting`, gap
+  tracking treats playback as stopped, so preroll and midroll ads no longer
+  log gaps from 0 and an open gap closes at the content time it reached.
+  Logging only; muting is unchanged.
 
 Tests: `test/devlog_test.js`, `test/devlog_integration_test.js`,
-`test/report_test.js`, `test/decode_test.js`.
+`test/report_test.js`, `test/decode_test.js`, `verify/popup_check.mjs`.
