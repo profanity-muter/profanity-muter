@@ -84,7 +84,7 @@
 //                                    pm_devlogVerbose is on (see below)
 //   }
 //
-//   Gap = {start, end, mode, reason?}  - a period during which playback advanced
+//   Gap = {start, end, mode, reason?, open?}  - a period during which playback advanced
 //                               while the playhead was NOT covered by any
 //                               analyzed region: exactly the audio that
 //                               catch-up mode "play" lets through
@@ -93,6 +93,9 @@
 //                               the same record answers both "what did
 //                               play mode leak" and "what would it have
 //                               leaked if I turned it on".
+//                               `open: true` (0.1.67) marks a gap still
+//                               growing at the last write: its end is the
+//                               playhead then, not where it finally closed.
 //
 //   CaptionEvent = {t, original, censored}  - one word actually rewritten
 //                               in the caption DOM, at media time `t`.
@@ -429,6 +432,11 @@
   var dirty = false;
   var flushTimer = null;
   var pendingErrors = [];
+  // 0.1.67: gaps still open (content.js slot key -> record). Never pushed
+  // into current.gaps; each flush writes them alongside the closed ones,
+  // marked `open: true`, so a page that dies before its final flush lands
+  // loses at most one FLUSH_MS of the gap. The close replaces it.
+  var openGaps = {};
   // Media-time source, installed by content.js (which owns <video>
   // resolution - there are routinely several <video> elements on a YouTube
   // page and picking the wrong one is a solved problem over there, not one
@@ -497,13 +505,15 @@
   function flush() {
     if (!dirty || !current || !hasLocalStorage()) return;
     dirty = false;
-    var entry = current;
+    var live = current;
+    var entry = withOpenGaps(live);
     try {
       chrome.storage.local.get(["pm_devlog"], function (items) {
         try {
           if (chrome.runtime && chrome.runtime.lastError) return;
           var merged = mergeEntry(items && items.pm_devlog, entry);
           merged = enforceSizeCap(merged, MAX_BYTES);
+          if (entry.truncated) live.truncated = true;
           chrome.storage.local.set({ pm_devlog: merged }, function () {
             // Swallow lastError explicitly: reading it is what stops Chrome
             // logging "Unchecked runtime.lastError" noise into the very
@@ -517,6 +527,19 @@
     } catch (e) {
       /* ignore */
     }
+  }
+
+  // The entry as it should be written: `current` itself, or a shallow copy
+  // whose gaps list also carries the open gaps. The copy shares every other
+  // list with `current`, so the size guard's in-place trims still stick.
+  function withOpenGaps(entry) {
+    var extra = [];
+    for (var k in openGaps) if (openGaps[k]) extra.push(openGaps[k]);
+    if (!extra.length) return entry;
+    var copy = {};
+    for (var f in entry) copy[f] = entry[f];
+    copy.gaps = entry.gaps.concat(extra);
+    return copy;
   }
 
   // Force an immediate flush (pagehide, video change). Cancels any pending
@@ -540,6 +563,7 @@
   function startVideo(videoId, meta) {
     meta = meta || {};
     flushNow();
+    openGaps = {};
     current = createEntry({
       videoId: videoId,
       title: meta.title,
@@ -574,16 +598,34 @@
     markDirty();
   }
 
-  function logGap(gap) {
-    if (!current || !gap) return;
+  function gapRecord(gap) {
     var start = t2(gap.start);
     var end = t2(gap.end);
-    if (start == null || end == null || end <= start) return;
+    if (start == null || end == null || end <= start) return null;
     var rec = { start: start, end: end, mode: String(gap.mode || "unknown") };
     // 0.1.66: why analysis was suspended (backoff | autopause | unanalyzable);
     // absent on an ordinary catch-up gap.
     if (gap.reason) rec.reason = String(gap.reason);
+    return rec;
+  }
+
+  function logGap(gap) {
+    if (!current || !gap) return;
+    var rec = gapRecord(gap);
+    if (!rec) return;
     pushCapped(current.gaps, rec, MAX_GAPS);
+    markDirty();
+  }
+
+  // 0.1.67: checkpoint (or, with a null gap, forget) the gap still open in
+  // content.js slot `key`. Called on every tick of a growing gap; it only
+  // marks the entry dirty, so storage still sees one write per FLUSH_MS.
+  function setOpenGap(key, gap) {
+    if (!current) return;
+    var rec = gap ? gapRecord(gap) : null;
+    if (rec) rec.open = true;
+    if (!rec && !openGaps[key]) return;
+    openGaps[key] = rec;
     markDirty();
   }
 
@@ -747,6 +789,7 @@
     updateMeta: updateMeta,
     logWindow: logWindow,
     logGap: logGap,
+    setOpenGap: setOpenGap,
     logCaptionCensor: logCaptionCensor,
     logError: logError,
     logHealth: logHealth,

@@ -507,6 +507,7 @@
     // devlog.js drops zero/negative-length gaps itself, so a gap that
     // opened and closed inside a single tick costs nothing here.
     devlog('logGap', g);
+    devlog('setOpenGap', key, null); // the closed record replaces the checkpoint
   }
 
   function trackDevlogGap(t, playing, uncovered, mode, reason) {
@@ -528,6 +529,9 @@
     if (playing && uncovered) {
       if (!g) session[key] = { start: t, end: t, mode: mode, reason: reason }; // devlog.js drops an empty reason
       else g.end = t;
+      // 0.1.67: checkpointed on devlog.js's flush cadence, so a page that goes
+      // away before its pagehide write lands still has this gap on disk.
+      devlog('setOpenGap', key, session[key]);
     } else if (g) {
       closeDevlogGap(key);
       // 0.1.40: a seek asks a new question, so the countdown is allowed to
@@ -970,7 +974,9 @@
     // moment the page went away and force its final write. devlog.js has
     // its own pagehide listener, but it was registered when devlog.js
     // loaded - i.e. BEFORE this one - so it would otherwise flush a state
-    // that is missing the last (and often longest) gap.
+    // that is missing the last (and often longest) gap. 0.1.67: this write
+    // is a storage get then set and often does not land before teardown, so
+    // an open gap is also checkpointed on the flush cadence (setOpenGap).
     closeDevlogGap();
     devlog('flushNow');
   });

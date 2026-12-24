@@ -281,6 +281,54 @@ test("a gap's suspend reason is kept; an ordinary gap has none", () => {
   ]);
 });
 
+// ---- 0.1.67: open gaps are checkpointed ------------------------------------
+
+test("an open gap is written on flush and replaced when it closes", () => {
+  PMDevlog.startVideo("vid-open", {});
+  PMDevlog.logGap({ start: 0, end: 4, mode: "play" });
+  PMDevlog.setOpenGap("devlogGapSuspended", { start: 10, end: 250, mode: "play", reason: "backoff" });
+  PMDevlog.flushNow();
+  assert.deepStrictEqual(storedLog().videos[0].gaps, [
+    { start: 0, end: 4, mode: "play" },
+    { start: 10, end: 250, mode: "play", reason: "backoff", open: true }
+  ]);
+  // The checkpoint never enters the in-memory list, so a close cannot double it.
+  assert.strictEqual(PMDevlog._current().gaps.length, 1);
+  PMDevlog.logGap({ start: 10, end: 403, mode: "play", reason: "backoff" });
+  PMDevlog.setOpenGap("devlogGapSuspended", null);
+  PMDevlog.flushNow();
+  assert.deepStrictEqual(storedLog().videos[0].gaps, [
+    { start: 0, end: 4, mode: "play" },
+    { start: 10, end: 403, mode: "play", reason: "backoff" }
+  ]);
+});
+
+test("a final write that never lands loses at most one checkpoint of an open gap", () => {
+  PMDevlog.startVideo("vid-pagehide", {});
+  // The field case: a 393 s back-off spell, the page left at 403 s.
+  for (let t = 10; t <= 398; t += 0.5) PMDevlog.setOpenGap("devlogGapSuspended", { start: 10, end: t, mode: "mute", reason: "backoff" });
+  PMDevlog.flushNow(); // the last 5 s cadence write before the page went away
+  for (let t = 398.5; t <= 403; t += 0.5) PMDevlog.setOpenGap("devlogGapSuspended", { start: 10, end: t, mode: "mute", reason: "backoff" });
+  // pagehide: the async storage get never calls back before teardown.
+  chrome.storage.local.get = function () {};
+  PMDevlog.logGap({ start: 10, end: 403, mode: "mute", reason: "backoff" });
+  PMDevlog.setOpenGap("devlogGapSuspended", null);
+  PMDevlog.flushNow();
+  assert.deepStrictEqual(storedLog().videos[0].gaps, [
+    { start: 10, end: 398, mode: "mute", reason: "backoff", open: true }
+  ]);
+});
+
+test("a new video starts with no open gap from the previous one", () => {
+  PMDevlog.startVideo("vid-a", {});
+  PMDevlog.setOpenGap("devlogGap", { start: 0, end: 5, mode: "play" });
+  PMDevlog.startVideo("vid-b", {});
+  PMDevlog.flushNow();
+  const v = storedLog().videos;
+  assert.deepStrictEqual(v[0].gaps, [{ start: 0, end: 5, mode: "play", open: true }]);
+  assert.deepStrictEqual(v[1].gaps, []);
+});
+
 // Runs content.js's own gap tracker (sliced out of the IIFE) against a stub
 // session, the way runTickLogic drives it: one call for the ordinary gap,
 // one for the suspended slot.
@@ -294,8 +342,9 @@ function contentGapTracker() {
   const make = new Function("session", "devlog", "COVERAGE_EPS",
     src.slice(a, b) + "\nreturn { trackDevlogGap: trackDevlogGap, closeDevlogGap: closeDevlogGap };");
   const session = { devlogGap: null, devlogGapSuspended: null, countdownReset: false, countdown: { displayedS: 3 } };
-  const api = make(session, function (m, g) { if (m === "logGap") logged.push(g); }, 0.05);
-  return { session, logged, tick: function (t, coveredAt, why) {
+  const open = {};
+  const api = make(session, function (m, g, h) { if (m === "logGap") logged.push(g); if (m === "setOpenGap") open[g] = h ? Object.assign({}, h) : null; }, 0.05);
+  return { session, logged, open, tick: function (t, coveredAt, why) {
     api.trackDevlogGap(t, true, !coveredAt && why === null, "mute");
     api.trackDevlogGap(t, true, why !== null && !coveredAt, "mute", why);
   }, close: api.closeDevlogGap };
@@ -312,6 +361,15 @@ test("content.js: playback over uncovered audio during back-off is a tagged gap"
   g.close();
   const spans = g.logged.map((x) => [x.start, x.end, x.reason || null]);
   assert.deepStrictEqual(spans, [[0, 9.5, null], [10, 69.5, "backoff"], [80, 90, "autopause"]]);
+});
+
+test("content.js: a growing gap is checkpointed every tick and cleared on close", () => {
+  const g = contentGapTracker();
+  for (let t = 10; t <= 50; t += 0.5) g.tick(t, false, "backoff");
+  assert.deepStrictEqual([g.open.devlogGapSuspended.start, g.open.devlogGapSuspended.end], [10, 50]);
+  g.close();
+  assert.strictEqual(g.open.devlogGapSuspended, null);
+  assert.strictEqual(g.logged.length, 1);
 });
 
 test("content.js: suspended gaps never reset the countdown; ordinary ones still do", () => {
