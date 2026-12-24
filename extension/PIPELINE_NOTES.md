@@ -3812,3 +3812,33 @@ short windows burned compute without buying coverage.
 
 Tests: `test/pace_test.js`, `test/preempt_test.js`, `test/wordlist_test.js`,
 `test/devlog_integration_test.js`.
+
+## 0.1.67: debug log evidence and the respawn hang
+
+The debug log could lose its most useful gap, and could not say what was
+heard. A respawned worker could be reported as hung on its first window.
+
+- **Devlog gaps.** A gap still open is written on every flush, marked
+  `open: true`, and replaced when it closes. The pagehide write is a storage
+  get then set and often does not land before teardown (seen in the real run:
+  the closed record never arrived, the checkpoint did), so at most one 5 s
+  flush interval of a gap can be lost. Copy debug log shows the open gap too.
+- **Devlog text.** Each window records the words as the matcher saw them,
+  matched ones in `{braces}`, not while filtering is off. Bounded: 20K
+  characters per video (newest windows keep theirs), text only in the 3
+  newest videos, and the 256KB guard and the report's 200KB limit shed text
+  before anything else. About 15KB for a 20-minute talk. Loop collapses stay
+  in `errors` as `[PM-HALLUCINATION]`. Replaces `pm_devlogVerbose`. The
+  report page, Copy debug log and the privacy policy say so.
+- **Inference budget.** A fresh worker counts as cold for its first two
+  inferences, and the budget and the rtf it is quoted from are priced per
+  Whisper call (`PMPace.pricedAudioS`). A 4.55 s window after 18 s windows
+  at 10446 ms now gets 31 s instead of the 20 s floor. The 75 s cap stays.
+- **verify:speedcheck.** The slow case duty-cycles the extension renderer
+  (SIGSTOP/SIGCONT, 16% of each 100 ms) instead of `taskpolicy -b`.
+- **Known open.** Preroll ads play in the main `<video>` from 0, so each one
+  is recorded as an ordinary gap starting at 0 (e.g. (0,6.0), (0,5.4) before
+  the video's own (0,8.5)).
+
+Tests: `test/devlog_test.js`, `test/devlog_integration_test.js`,
+`test/report_test.js`, `test/decode_test.js`.
