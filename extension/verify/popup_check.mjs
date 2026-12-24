@@ -939,8 +939,10 @@ const devlogFixture = {
   for (let i = 0; i < 8; i++) {
     big.videos.push({
       videoId: 'video' + i,
-      windows: [{ t0: 0, t1: 10, transcriptWordCount: 2, matches: [], muteIntervals: [], text: 'x'.repeat(40 * 1024) }],
-      gaps: [], captions: [], captionCount: 0, errors: []
+      windows: [{ t0: 0, t1: 10, transcriptWordCount: 2, matches: [], muteIntervals: [] }],
+      // Bulk that is NOT window text: 0.1.67 drops text before videos, so a
+      // text-only fixture no longer reaches the video truncation path.
+      gaps: [], captions: [], captionCount: 0, errors: [{ pad: 'x'.repeat(40 * 1024) }]
     });
   }
   const { page } = await openReport({}, { pm_devlog: big });
