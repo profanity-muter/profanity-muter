@@ -807,6 +807,9 @@
 
   // Opened in a new tab rather than navigating: someone mid-setup who
   // hits a problem shouldn't lose the setup flow to reach the report form.
+  // 0.1.67: like popup.js openReportProblem, leaves the one-shot
+  // pm_reportUnlocked stamp only while a lock is set and unlocked here, at
+  // click time; otherwise the report page withholds the debug log.
   reportProblemEl.addEventListener("click", function () {
     var url;
     try {
@@ -814,11 +817,18 @@
     } catch (e) {
       return;
     }
-    try {
-      chrome.tabs.create({ url: url });
-    } catch (e) {
-      window.open(url, "_blank");
+    function go() {
+      try {
+        chrome.tabs.create({ url: url });
+      } catch (e) {
+        window.open(url, "_blank");
+      }
     }
+    var api = lockApi();
+    var hasLock = !!(api && api.isLockRecord && api.isLockRecord(lockRecord));
+    var session = chrome.storage && chrome.storage.session;
+    if (!hasLock || !unlockedThisSession || !session) { go(); return; }
+    session.set({ pm_reportUnlocked: Date.now() }, go);
   });
 
   // "View source" opens the repository (the single REPO_URL constant in

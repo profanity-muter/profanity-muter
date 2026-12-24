@@ -1064,6 +1064,35 @@ const devlogFixture = {
   await page.close();
 }
 
+// ---- 25b. 0.1.67: onboarding's report link leaves the unlock stamp only while unlocked ----
+{
+  const OB2 = pathToFileURL(path.join(EXT, 'onboarding', 'onboarding.html')).href;
+  const { page: p0 } = await open(browser, {});
+  const record = await p0.evaluate(() => window.PMLock.create('hunter2'));
+  await p0.close();
+  const page = await browser.newPage();
+  await page.addInitScript(stub({ pm_lock: record }, {}));
+  await page.goto(OB2);
+  await page.waitForTimeout(150);
+  const clickReport = async () => {
+    await page.evaluate(() => document.getElementById('ob-report-problem').click());
+    await page.waitForTimeout(60);
+    return page.evaluate(() => ({ at: window.__pmSession.pm_reportUnlocked, tabs: window.__pmTabs.slice(), now: Date.now() }));
+  };
+  let r = await clickReport();
+  check('onboarding report (locked): no unlock stamp', r.at === undefined, r);
+  check('onboarding report (locked): still opens the report page', r.tabs.length === 1 && /report\/report\.html$/.test(r.tabs[0]), r.tabs);
+  await page.click('#ob-next');
+  await page.click('#ob-next');
+  await page.fill('#ob-lock-password', 'hunter2');
+  await page.click('#ob-lock-unlock');
+  await page.waitForTimeout(150);
+  r = await clickReport();
+  check('onboarding report (unlocked): fresh unlock stamp', typeof r.at === 'number' && r.now - r.at < 5000, r);
+  check('onboarding report (unlocked): then opens the report page', r.tabs.length === 2 && /report\/report\.html$/.test(r.tabs[1]), r.tabs);
+  await page.close();
+}
+
 // ---- completion review: clicking the CTA retires every later ask ----
 {
   const OB3 = pathToFileURL(path.join(EXT, 'onboarding', 'onboarding.html')).href;
