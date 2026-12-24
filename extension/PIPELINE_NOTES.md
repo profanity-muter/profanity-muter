@@ -3790,3 +3790,25 @@ times one real window and warns before any video is played.
 
 Tests: `test/pace_test.js`, `test/autopause_test.js`, `test/report_test.js`;
 browser: `npm run verify:speedcheck` (part C uses real YouTube).
+
+## 0.1.66: scheduling for fixed-cost Whisper calls
+
+A Whisper call costs about the same for a short window as for a full one, so
+short windows burned compute without buying coverage.
+
+- **Scheduler.** When coverage is already far ahead of the playhead, wait for a
+  full window instead of sending a short one. The wait cannot outlast a frozen
+  playhead reading. A cold window takes all buffered audio, up to a full window.
+- **Pace.** Short windows are priced as a full window, so busy back-off can
+  exit. Back-off now exits on a probe that keeps up (RTF under 1.0).
+- **Preempt.** The cost of killing a worker includes the model reload it
+  causes.
+- **Decoder.** `no_repeat_ngram_size` 6 plus a per-window `max_new_tokens` cap.
+  The loop-collapse guard never collapses a repeated "Dammit".
+- **Devlog.** Gaps where playback ran unfiltered while analysis was suspended
+  are recorded, with a reason tag.
+- **Known open.** A gap still open at page exit is not flushed. A false
+  inference hang is possible on the first window after a worker respawn.
+
+Tests: `test/pace_test.js`, `test/preempt_test.js`, `test/wordlist_test.js`,
+`test/devlog_integration_test.js`.
