@@ -956,6 +956,7 @@ const devlogFixture = {
     check('locked report page (' + label + '): no page errors', errors.length === 0, errors);
     check('locked report page (' + label + '): unlock line shown', s.lockedShown && s.lockedText === 'Unlock the extension to include the debug log.', s);
     check('locked report page (' + label + '): no tick box', s.tickVisible === false, s);
+    check('locked report page (' + label + '): video field left empty', (await page.evaluate(rpSnap)).video === '');
     await page.click('#rp-send');
     await page.waitForTimeout(120);
     const clip = await page.evaluate(() => window.__pmClipboard);
@@ -976,6 +977,7 @@ const devlogFixture = {
     const s = await page.evaluate(lockedSnap);
     check('unlocked report page: tick box present, no unlock line', s.tickVisible === true && s.lockedShown === false, s);
     check('unlocked report page: signal consumed', await page.evaluate(() => !('pm_reportUnlocked' in window.__pmSession)));
+    check('unlocked report page: video prefilled', (await page.evaluate(rpSnap)).video === 'https://www.youtube.com/watch?v=dQw4w9WgXcQ');
     await page.click('#rp-send');
     await page.waitForTimeout(120);
     const copied = JSON.parse(await page.evaluate(() => window.__pmClipboard));

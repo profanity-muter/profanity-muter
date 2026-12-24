@@ -150,7 +150,8 @@
     // Prefill the video field from the newest devlog entry, so the user
     // doesn't have to go back and find the video they were watching.
     // Only ever a prefill - it stays fully editable and clearable.
-    if (api && !videoEl.value) {
+    // Not while locked (0.1.67): the link names a watched video.
+    if (api && !videoEl.value && !logLocked) {
       videoEl.value = api.latestVideoUrl(devlog);
     }
     renderLogSummary();
