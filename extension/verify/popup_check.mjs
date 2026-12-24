@@ -44,9 +44,10 @@ function check(name, cond, extra) {
   else { fail++; console.error('FAIL:', name, extra === undefined ? '' : JSON.stringify(extra)); }
 }
 
-const stub = (initialSync, initialLocal, health, tabsCfg) => `
+const stub = (initialSync, initialLocal, health, tabsCfg, initialSession) => `
   window.__pmSync = ${JSON.stringify(initialSync)};
   window.__pmLocal = ${JSON.stringify(initialLocal || {})};
+  window.__pmSession = ${JSON.stringify(initialSession || {})};
   // Injected reply for the popup's 'pm-health-query' to the active tab.
   // null means "no content script answered", i.e. not a YouTube tab.
   window.__pmHealth = ${JSON.stringify(health === undefined ? null : health)};
@@ -117,6 +118,7 @@ const stub = (initialSync, initialLocal, health, tabsCfg) => `
     storage: {
       sync: area(window.__pmSync, 'sync'),
       local: area(window.__pmLocal, 'local'),
+      session: area(window.__pmSession, 'session'),
       onChanged: { addListener() {} }
     }
   };
@@ -733,7 +735,22 @@ const browser = await chromium.launch();
   const tabs = await page.evaluate(() => window.__pmTabs);
   check('locked report: it opens the report page even while locked',
     tabs.length === 1 && /report\/report\.html$/.test(tabs[0]), tabs);
+  check('locked report: no unlock signal left for the report page (0.1.67)',
+    await page.evaluate(() => !('pm_reportUnlocked' in window.__pmSession)));
   await page.close();
+
+  // Unlocked: the click leaves a fresh one-shot stamp before opening.
+  const { page: pu } = await open(browser, { pm_lock: record });
+  await pu.fill('#pm-home-pass', 'hunter2');
+  await pu.click('#pm-home-unlock');
+  await pu.waitForTimeout(100);
+  await pu.click('#pm-report-problem');
+  await pu.waitForTimeout(50);
+  const sig = await pu.evaluate(() => ({ at: window.__pmSession.pm_reportUnlocked, tabs: window.__pmTabs, now: Date.now() }));
+  check('unlocked report: popup leaves a fresh unlock stamp (0.1.67)',
+    typeof sig.at === 'number' && sig.now - sig.at < 5000, sig);
+  check('unlocked report: then opens the report page', sig.tabs.length === 1 && /report\/report\.html$/.test(sig.tabs[0]), sig.tabs);
+  await pu.close();
 
   // Copy debug log lives in Playback & display, which is behind the lock.
   // The overlay physically covers the drill (pointer events are intercepted),
@@ -816,12 +833,12 @@ const browser = await chromium.launch();
 
 const REPORT = pathToFileURL(path.join(EXT, 'report', 'report.html')).href;
 
-async function openReport(sync, local) {
+async function openReport(sync, local, session) {
   const page = await browser.newPage();
   const errors = [];
   page.on('pageerror', e => errors.push(String(e)));
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
-  await page.addInitScript(stub(sync || {}, local || {}));
+  await page.addInitScript(stub(sync || {}, local || {}, undefined, undefined, session));
   await page.goto(REPORT);
   await page.waitForTimeout(150);
   return { page, errors };
@@ -917,6 +934,62 @@ const devlogFixture = {
   check('report: body does NOT carry the log', !body.includes('dQw4w9WgXcQ') || body.indexOf('muteIntervals') === -1, 'no log in the mail body');
   check('report: mail draft stays small', mailto.length < 2000, mailto.length);
   await page.close();
+}
+
+// ---- 21b. 0.1.67: lock set => debug log withheld unless the popup unlocked ----
+{
+  const { page: p0 } = await open(browser, {});
+  const record = await p0.evaluate(() => window.PMLock.create('hunter2'));
+  await p0.close();
+  const lockedSnap = () => ({
+    lockedShown: !document.getElementById('rp-locked').classList.contains('pm-hidden'),
+    lockedText: document.getElementById('rp-locked').textContent.trim(),
+    tickVisible: document.getElementById('rp-consent').offsetParent !== null
+  });
+  const textFixture = JSON.parse(JSON.stringify(devlogFixture));
+  textFixture.videos[1].windows[0].text = 'oh {dang} it';
+
+  // Locked (no signal, or a stale one): line shown, no tick box, no log out.
+  for (const [label, session] of [['no signal', {}], ['stale signal', { pm_reportUnlocked: Date.now() - 60000 }]]) {
+    const { page, errors } = await openReport({ pm_lock: record }, { pm_devlog: textFixture }, session);
+    const s = await page.evaluate(lockedSnap);
+    check('locked report page (' + label + '): no page errors', errors.length === 0, errors);
+    check('locked report page (' + label + '): unlock line shown', s.lockedShown && s.lockedText === 'Unlock the extension to include the debug log.', s);
+    check('locked report page (' + label + '): no tick box', s.tickVisible === false, s);
+    await page.click('#rp-send');
+    await page.waitForTimeout(120);
+    const clip = await page.evaluate(() => window.__pmClipboard);
+    const copied = JSON.parse(clip);
+    const body = decodeURIComponent((await page.evaluate(() => window.__pmMailto)).split('&body=')[1] || '');
+    check('locked report page (' + label + '): no debugLog in the clipboard', copied.debugLog === null && copied.debugLogIncluded === false, copied.debugLogIncluded);
+    check('locked report page (' + label + '): note says locked', copied.debugLogNote === 'Debug log withheld: the extension was locked.', copied.debugLogNote);
+    check('locked report page (' + label + '): no titles or text in the clipboard',
+      !/the one that broke|dang|oldvideoid1/.test(clip), 'log content leaked');
+    check('locked report page (' + label + '): mail body has no video details',
+      !/the one that broke|dang|oldvideoid1|recent videos/.test(body) && body.includes('withheld: the extension was locked'), body);
+    await page.close();
+  }
+
+  // Fresh signal from the unlocked popup: tick box as before, log included, signal consumed.
+  {
+    const { page } = await openReport({ pm_lock: record }, { pm_devlog: textFixture }, { pm_reportUnlocked: Date.now() });
+    const s = await page.evaluate(lockedSnap);
+    check('unlocked report page: tick box present, no unlock line', s.tickVisible === true && s.lockedShown === false, s);
+    check('unlocked report page: signal consumed', await page.evaluate(() => !('pm_reportUnlocked' in window.__pmSession)));
+    await page.click('#rp-send');
+    await page.waitForTimeout(120);
+    const copied = JSON.parse(await page.evaluate(() => window.__pmClipboard));
+    check('unlocked report page: log included', copied.debugLogIncluded === true && copied.debugLog.videos.length === 2, copied.debugLogNote);
+    await page.close();
+  }
+
+  // No lock: unchanged.
+  {
+    const { page } = await openReport({}, { pm_devlog: devlogFixture });
+    const s = await page.evaluate(lockedSnap);
+    check('no-lock report page: tick box present, no unlock line', s.tickVisible === true && s.lockedShown === false, s);
+    await page.close();
+  }
 }
 
 // ---- 22. clearing the video field is respected ----

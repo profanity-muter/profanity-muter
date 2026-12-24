@@ -1,8 +1,12 @@
 // report/report.js
 // The "Report a problem" page. Reachable from the popup's Debugging row
-// and from the last screen of onboarding, and - like "Copy debug log" -
-// deliberately NOT gated by the parental lock: someone hitting a problem
-// must always be able to report it, and nothing here changes a setting.
+// and from the last screen of onboarding, and deliberately NOT gated by
+// the parental lock: someone hitting a problem must always be able to
+// report it, and nothing here changes a setting. The debug log is gated,
+// though (0.1.67): it carries watched titles and what was said, so with a
+// lock set it is withheld unless the unlocked popup opened this page
+// (pm_reportUnlocked, see popup.js openReportProblem). A deterrent like the
+// lock itself: devtools on this page can still read storage.
 //
 // All assembly lives in shared/report.js (pure, unit-tested). This file
 // is the DOM around it: read storage, fill the form, and on send do the
@@ -23,6 +27,8 @@
   var mailtoEl = document.getElementById("rp-mailto");
   var emailEl = document.getElementById("rp-email");
   var copyAgainEl = document.getElementById("rp-copy-again");
+  var consentRowEl = document.getElementById("rp-consent-row");
+  var lockedEl = document.getElementById("rp-locked");
 
   var hasLocalStorage =
     typeof chrome !== "undefined" &&
@@ -35,6 +41,9 @@
   // what was copied the first time.
   var devlog = null;
   var speedCheck = null; // pm_speedCheck (0.1.65), machine facts only
+  var logLocked = false; // set once storage is read; devlog stays null until then
+
+  function includeLog() { return !logLocked && consentEl.checked; }
 
   function reportApi() {
     return (typeof window !== "undefined" && window.PMReport) || null;
@@ -74,7 +83,7 @@
   function renderLogSummary() {
     var api = reportApi();
     if (!api) return;
-    if (!consentEl.checked) {
+    if (!includeLog()) {
       logSummaryEl.textContent = "No debug log will be included.";
       return;
     }
@@ -102,22 +111,49 @@
       renderLogSummary();
       return;
     }
-    chrome.storage.local.get(["pm_devlog", "pm_speedCheck"], function (items) {
-      if (chrome.runtime && chrome.runtime.lastError) {
-        renderLogSummary();
-        return;
+    readLock(function (locked) {
+      logLocked = locked;
+      if (locked) {
+        show(consentRowEl, false);
+        show(logSummaryEl, false);
+        show(lockedEl, true);
       }
-      devlog = (items && items.pm_devlog) || null;
-      speedCheck = (items && items.pm_speedCheck) || null;
-      var api = reportApi();
-      // Prefill the video field from the newest devlog entry, so the user
-      // doesn't have to go back and find the video they were watching.
-      // Only ever a prefill - it stays fully editable and clearable.
-      if (api && !videoEl.value) {
-        videoEl.value = api.latestVideoUrl(devlog);
-      }
-      renderLogSummary();
+      chrome.storage.local.get(["pm_devlog", "pm_speedCheck"], onLocal);
     });
+  }
+
+  // Calls back true when a lock is set and no fresh unlock signal was left
+  // by the popup. The signal is consumed here, so it opens one page load.
+  function readLock(cb) {
+    var session = chrome.storage.session;
+    chrome.storage.sync.get(["pm_lock"], function (items) {
+      var record = (items && items.pm_lock) || null;
+      var lockApi = window.PMLock;
+      // Unreadable or no lock module: a real record still counts as set.
+      var lockSet = lockApi ? lockApi.isLockRecord(record) : !!record;
+      if (!lockSet || !session) { cb(lockSet); return; }
+      session.get(["pm_reportUnlocked"], function (s) {
+        session.remove("pm_reportUnlocked", function () {});
+        cb(reportApi().isLogLocked(true, s && s.pm_reportUnlocked, Date.now()));
+      });
+    });
+  }
+
+  function onLocal(items) {
+    if (chrome.runtime && chrome.runtime.lastError) {
+      renderLogSummary();
+      return;
+    }
+    devlog = (items && items.pm_devlog) || null;
+    speedCheck = (items && items.pm_speedCheck) || null;
+    var api = reportApi();
+    // Prefill the video field from the newest devlog entry, so the user
+    // doesn't have to go back and find the video they were watching.
+    // Only ever a prefill - it stays fully editable and clearable.
+    if (api && !videoEl.value) {
+      videoEl.value = api.latestVideoUrl(devlog);
+    }
+    renderLogSummary();
   }
 
   function currentReport() {
@@ -127,7 +163,8 @@
       userAgent: (typeof navigator !== "undefined" && navigator.userAgent) || "unknown",
       whatHappened: whatEl.value,
       videoUrl: videoEl.value.trim(),
-      includeLog: consentEl.checked,
+      includeLog: includeLog(),
+      logLocked: logLocked,
       devlog: devlog,
       speedCheck: speedCheck,
       now: Date.now()
@@ -155,9 +192,10 @@
       userAgent: (typeof navigator !== "undefined" && navigator.userAgent) || "",
       whatHappened: whatEl.value,
       videoUrl: videoEl.value.trim(),
-      devlog: consentEl.checked ? devlog : null,
+      devlog: includeLog() ? devlog : null,
       speedCheck: speedCheck,
-      logWithheld: !consentEl.checked
+      logWithheld: !includeLog(),
+      logLocked: logLocked
     });
   }
 

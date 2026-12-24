@@ -286,8 +286,9 @@
         <!-- Copy debug log stays here, behind the parental lock: the log
              carries watched-video titles, so gating it behind the password
              is intended. Report a problem moved to the always-reachable home
-             screen (it changes no setting and exposes nothing sensitive), so
-             a locked device can still report a break. -->
+             screen (it changes no setting), so a locked device can still
+             report a break; while locked, the report page leaves the debug
+             log out (report/report.js). -->
         <div class="pm-debug-actions">
           <button id="pm-copy-devlog" class="pm-link-button" type="button">Copy debug log</button>
         </div>

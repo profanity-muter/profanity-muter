@@ -38,6 +38,8 @@
 // settings, and (0.1.67) the recognized text of the most recently watched
 // videos - and the UI says exactly that next to the checkbox rather than
 // asking for blind consent. The mail body stays counts only (Tier 1 below).
+// 0.1.67: with a parental lock set, the log is withheld outright (no
+// checkbox) unless the unlocked popup opened the page; see isLogLocked.
 
 (function (root) {
   "use strict";
@@ -155,7 +157,10 @@
   // present, and always says something - "why is there no log in here"
   // is otherwise the first question a reader has to ask the user, which
   // costs a whole round trip with someone who is already frustrated.
-  function debugLogNote(includeLog, trim) {
+  function debugLogNote(includeLog, trim, logLocked) {
+    if (logLocked) {
+      return "Debug log withheld: the extension was locked.";
+    }
     if (!includeLog) {
       return "The user chose not to include their debug log.";
     }
@@ -181,10 +186,13 @@
   // Assemble the report object that goes on the clipboard.
   //
   // input: {extensionVersion, userAgent, whatHappened, videoUrl,
-  //         includeLog, devlog, now, maxLogBytes}
+  //         includeLog, logLocked, devlog, now, maxLogBytes}
+  // logLocked (0.1.67): a parental lock is set and was not unlocked, so the
+  // log is left out whatever includeLog says.
   function buildReport(input) {
     input = input || {};
-    var includeLog = input.includeLog !== false;
+    var logLocked = input.logLocked === true;
+    var includeLog = input.includeLog !== false && !logLocked;
     var trim = truncateDevlog(
       includeLog ? input.devlog : null,
       input.maxLogBytes
@@ -201,7 +209,7 @@
       whatHappened: typeof input.whatHappened === "string" ? input.whatHappened : "",
       debugLogIncluded: includeLog && !!trim.devlog,
       debugLogTruncated: trim.truncated,
-      debugLogNote: debugLogNote(includeLog, trim),
+      debugLogNote: debugLogNote(includeLog, trim, logLocked),
       // Null rather than omitted: an explicit "no log here" reads
       // unambiguously, an absent key reads like a bug in the reporter.
       debugLog: includeLog ? trim.devlog : null,
@@ -343,7 +351,9 @@
       // activity summarized in the email anyway. Version, browser and
       // settings stay, since none of them describe what was watched.
       if (videos.length) lines.push(settingsLine(videos[0].settings));
-      lines.push("video details withheld by user choice");
+      lines.push(input.logLocked === true
+        ? "video details withheld: the extension was locked"
+        : "video details withheld by user choice");
       return lines.join("\n");
     }
     if (!videos.length) {
@@ -394,7 +404,8 @@
           extensionVersion: version,
           userAgent: input.userAgent,
           devlog: input.devlog,
-          logWithheld: input.logWithheld === true,
+          logWithheld: input.logWithheld === true || input.logLocked === true,
+          logLocked: input.logLocked === true,
           speedCheck: input.speedCheck,
           maxVideos: videoCount
         })
@@ -439,7 +450,22 @@
     return "https://www.youtube.com/watch?v=" + id;
   }
 
+  // The popup's one-shot unlock signal (pm_reportUnlocked in
+  // storage.session, a Date.now() stamp) is honoured for this long. It only
+  // has to cover the popup opening this page.
+  var UNLOCK_SIGNAL_MS = 30 * 1000;
+
+  // Is the debug log locked away on this page load? lockSet: a valid
+  // pm_lock exists. Default locked; only a fresh stamp opens it.
+  function isLogLocked(lockSet, unlockedAt, now) {
+    if (!lockSet) return false;
+    if (typeof unlockedAt !== "number" || typeof now !== "number") return true;
+    return !(now - unlockedAt >= 0 && now - unlockedAt <= UNLOCK_SIGNAL_MS);
+  }
+
   var PMReportCore = {
+    UNLOCK_SIGNAL_MS: UNLOCK_SIGNAL_MS,
+    isLogLocked: isLogLocked,
     REPORT_VERSION: REPORT_VERSION,
     MAX_LOG_BYTES: MAX_LOG_BYTES,
     TRUNCATE_TO_VIDEOS: TRUNCATE_TO_VIDEOS,

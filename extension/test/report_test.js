@@ -130,6 +130,33 @@ test("declining is recorded as a choice, not as an absence", () => {
   assert.strictEqual(r.debugLogNote, "The user chose not to include their debug log.");
 });
 
+test("a locked extension withholds the log even with consent ticked (0.1.67)", () => {
+  const r = build({ includeLog: true, logLocked: true });
+  assert.strictEqual(r.debugLog, null);
+  assert.strictEqual(r.debugLogIncluded, false);
+  assert.strictEqual(R.reportToJson(r).indexOf("vid0"), -1);
+  assert.strictEqual(R.reportToJson(r).indexOf("video 0"), -1, "no titles");
+  assert.strictEqual(r.debugLogNote, "Debug log withheld: the extension was locked.");
+  assert.notStrictEqual(r.debugLogNote, build({ includeLog: false }).debugLogNote);
+});
+
+test("a locked mail body says why video details are missing (0.1.67)", () => {
+  const url = R.buildMailto({ devlog: null, logLocked: true });
+  const body = decodeURIComponent(url.split("&body=")[1]);
+  assert.ok(body.includes("video details withheld: the extension was locked"), body);
+  assert.ok(!body.includes("by user choice"));
+});
+
+test("isLogLocked: default locked when a lock is set; only a fresh stamp opens (0.1.67)", () => {
+  assert.strictEqual(R.isLogLocked(false, undefined, NOW), false, "no lock: never locked");
+  assert.strictEqual(R.isLogLocked(true, undefined, NOW), true);
+  assert.strictEqual(R.isLogLocked(true, "1", NOW), true);
+  assert.strictEqual(R.isLogLocked(true, NOW - 1000, NOW), false);
+  assert.strictEqual(R.isLogLocked(true, NOW - R.UNLOCK_SIGNAL_MS, NOW), false);
+  assert.strictEqual(R.isLogLocked(true, NOW - R.UNLOCK_SIGNAL_MS - 1, NOW), true, "stale");
+  assert.strictEqual(R.isLogLocked(true, NOW + 1000, NOW), true, "future stamp");
+});
+
 test("consent defaults to included when the flag is omitted", () => {
   // The checkbox ships checked; an undefined flag must mean the same, or
   // the UI and the assembly disagree about the default.

@@ -51,7 +51,7 @@
     </section>
 
     <section class="ob-field">
-      <label class="ob-ack" for="rp-consent">
+      <label class="ob-ack" for="rp-consent" id="rp-consent-row">
         <input type="checkbox" id="rp-consent" checked />
         <span>
           <strong>Include my debug log (recommended)</strong>
@@ -67,6 +67,7 @@
         </span>
       </label>
       <p class="pm-hint" id="rp-log-summary"></p>
+      <p class="pm-hint pm-hidden" id="rp-locked">Unlock the extension to include the debug log.</p>
     </section>
 
     <section class="ob-field">
@@ -100,6 +101,7 @@
   </main>
 
   <script src="../shared/moments.js"></script>
+  <script src="../shared/lock.js"></script>
   <script src="../shared/report.js"></script>
   <script src="report.js"></script>
 </body>

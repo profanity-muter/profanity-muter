@@ -692,7 +692,15 @@
     catch (e) { window.open(url, "_blank"); }
   }
   function openOnboarding() { openExtensionPage("onboarding/onboarding.html"); }
-  function openReportProblem() { openExtensionPage("report/report.html"); }
+  // The report page withholds the debug log whenever a lock is set, unless
+  // it finds this one-shot timestamp (see report/report.js). Written only
+  // while unlocked, at click time, in storage.session (extension pages only,
+  // gone when the browser closes), so typing the URL never unlocks it.
+  function openReportProblem() {
+    var session = chrome.storage && chrome.storage.session;
+    if (!hasLock() || isLocked() || !session) { openExtensionPage("report/report.html"); return; }
+    session.set({ pm_reportUnlocked: Date.now() }, function () { openExtensionPage("report/report.html"); });
+  }
   function openRepo() {
     var m = momentsApi(); if (!m) return;
     try { chrome.tabs.create({ url: m.REPO_URL }); window.close(); }
