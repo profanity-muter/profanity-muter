@@ -208,7 +208,7 @@ test("window text is left out, oldest video first, before any video is (0.1.67)"
 
 test("the consent text says the log carries what was said (0.1.67)", () => {
   const html = require("fs").readFileSync(path.join(__dirname, "..", "report", "report.html"), "utf8").replace(/\s+/g, " ");
-  assert.ok(html.includes("the text of what was said in the last few videos you watched, as the extension heard it."));
+  assert.ok(html.includes("It holds the titles of your last 10 videos, the words that were matched and when, your settings, which parts of each video were analyzed, and the text of what was said in the last few videos, as the extension heard it."));
   assert.ok(!/not the transcripts/.test(html));
 });
 
