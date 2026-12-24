@@ -84,7 +84,7 @@
 //                                    pm_devlogVerbose is on (see below)
 //   }
 //
-//   Gap = {start, end, mode}  - a period during which playback advanced
+//   Gap = {start, end, mode, reason?}  - a period during which playback advanced
 //                               while the playhead was NOT covered by any
 //                               analyzed region: exactly the audio that
 //                               catch-up mode "play" lets through
@@ -579,11 +579,11 @@
     var start = t2(gap.start);
     var end = t2(gap.end);
     if (start == null || end == null || end <= start) return;
-    pushCapped(
-      current.gaps,
-      { start: start, end: end, mode: String(gap.mode || "unknown") },
-      MAX_GAPS
-    );
+    var rec = { start: start, end: end, mode: String(gap.mode || "unknown") };
+    // 0.1.66: why analysis was suspended (backoff | autopause | unanalyzable);
+    // absent on an ordinary catch-up gap.
+    if (gap.reason) rec.reason = String(gap.reason);
+    pushCapped(current.gaps, rec, MAX_GAPS);
     markDirty();
   }
 

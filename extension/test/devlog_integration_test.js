@@ -268,6 +268,65 @@ test("errors logged before any video starts attach to the first entry", () => {
   assert.strictEqual(errors[0].text, "startup failure");
 });
 
+// ---- 0.1.66: suspended gaps (content.js trackDevlogGap) --------------------
+
+test("a gap's suspend reason is kept; an ordinary gap has none", () => {
+  PMDevlog.startVideo("vid-reason", {});
+  PMDevlog.logGap({ start: 1, end: 5, mode: "mute" });
+  PMDevlog.logGap({ start: 5, end: 65, mode: "mute", reason: "backoff" });
+  PMDevlog.flushNow();
+  assert.deepStrictEqual(storedLog().videos[0].gaps, [
+    { start: 1, end: 5, mode: "mute" },
+    { start: 5, end: 65, mode: "mute", reason: "backoff" }
+  ]);
+});
+
+// Runs content.js's own gap tracker (sliced out of the IIFE) against a stub
+// session, the way runTickLogic drives it: one call for the ordinary gap,
+// one for the suspended slot.
+function contentGapTracker() {
+  const fs = require("fs");
+  const src = fs.readFileSync(path.join(__dirname, "..", "content.js"), "utf8");
+  const a = src.indexOf("  var GAP_JUMP_S");
+  const b = src.indexOf("  // ---- mute scheduling");
+  assert.ok(a > 0 && b > a, "gap tracker not found in content.js");
+  const logged = [];
+  const make = new Function("session", "devlog", "COVERAGE_EPS",
+    src.slice(a, b) + "\nreturn { trackDevlogGap: trackDevlogGap, closeDevlogGap: closeDevlogGap };");
+  const session = { devlogGap: null, devlogGapSuspended: null, countdownReset: false, countdown: { displayedS: 3 } };
+  const api = make(session, function (m, g) { if (m === "logGap") logged.push(g); }, 0.05);
+  return { session, logged, tick: function (t, coveredAt, why) {
+    api.trackDevlogGap(t, true, !coveredAt && why === null, "mute");
+    api.trackDevlogGap(t, true, why !== null && !coveredAt, "mute", why);
+  }, close: api.closeDevlogGap };
+}
+
+test("content.js: playback over uncovered audio during back-off is a tagged gap", () => {
+  const g = contentGapTracker();
+  // 0-10 s uncovered and not suspended, 10-70 s backed off (uncovered),
+  // 70-80 s covered again, 80-90 s auto-paused.
+  for (let t = 0; t <= 90; t += 0.5) {
+    const why = t >= 10 && t < 70 ? "backoff" : t >= 80 ? "autopause" : null;
+    g.tick(t, t >= 70 && t < 80, why);
+  }
+  g.close();
+  const spans = g.logged.map((x) => [x.start, x.end, x.reason || null]);
+  assert.deepStrictEqual(spans, [[0, 9.5, null], [10, 69.5, "backoff"], [80, 90, "autopause"]]);
+});
+
+test("content.js: suspended gaps never reset the countdown; ordinary ones still do", () => {
+  const g = contentGapTracker();
+  for (let t = 0; t <= 30; t += 0.5) g.tick(t, false, "backoff");
+  g.tick(30.5, true, null);
+  assert.strictEqual(g.logged.length, 1);
+  assert.strictEqual(g.session.countdownReset, false);
+  assert.deepStrictEqual(g.session.countdown, { displayedS: 3 });
+  for (let t = 31; t <= 40; t += 0.5) g.tick(t, false, null);
+  g.tick(40.5, true, null);
+  assert.strictEqual(g.logged.length, 2);
+  assert.strictEqual(g.session.countdownReset, true);
+});
+
 // ---- resilience ----------------------------------------------------------
 
 test("a throwing time source degrades to a null timestamp, not an exception", () => {

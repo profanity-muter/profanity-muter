@@ -269,7 +269,14 @@
   // "do not mute/pause waiting for coverage that is not coming".
   var pmAudioPaused = false;
   function analysisSuspended() {
-    return pmAudioPaused || !!(session && (session.unanalyzable || session.paceBusy));
+    return suspendReason() !== null;
+  }
+  // 0.1.66: which of the above, for the dev log's gap tag (see trackDevlogGap).
+  function suspendReason() {
+    if (pmAudioPaused) return 'autopause';
+    if (session && session.unanalyzable) return 'unanalyzable';
+    if (session && session.paceBusy) return 'backoff';
+    return null;
   }
   // Last play state reported to background, so we only post real changes.
   var lastReportedPlaying = null;
@@ -337,6 +344,7 @@
       // 0.1.28 - the currently-open catch-up gap for the persistent dev
       // log ({start, end, mode}), or null. See trackDevlogGap() below.
       devlogGap: null,
+      devlogGapSuspended: null, // 0.1.66: same, while analysis is suspended on purpose ({..., reason})
       // 0.1.32 health monitor (see shared/health.js). All per-video, all
       // reset with the session, because "is this working" is a question
       // about THIS video: a previous video's success says nothing about
@@ -484,38 +492,48 @@
   // session/page ends.
   var GAP_JUMP_S = 1.0; // playhead delta beyond this is a jump, not playback
 
-  function closeDevlogGap() {
-    if (!session || !session.devlogGap) return;
-    var g = session.devlogGap;
-    session.devlogGap = null;
+  // 0.1.66: playback over uncovered audio while analysis is suspended on
+  // purpose (back-off, auto-pause, DRM) was never recorded, so the log
+  // undercounted unfiltered audio (soak: 88 s logged against 1162 s
+  // measured). It is tracked in its own slot, key 'devlogGapSuspended', and
+  // tagged with the reason. Only the 'devlogGap' slot resets the countdown,
+  // so the on-video number behaves exactly as before. Filtering turned off
+  // by the user is not a gap: runTickLogic closes both slots then.
+  function closeDevlogGap(key) {
+    if (!key) { closeDevlogGap('devlogGap'); closeDevlogGap('devlogGapSuspended'); return; }
+    if (!session || !session[key]) return;
+    var g = session[key];
+    session[key] = null;
     // devlog.js drops zero/negative-length gaps itself, so a gap that
     // opened and closed inside a single tick costs nothing here.
     devlog('logGap', g);
   }
 
-  function trackDevlogGap(t, playing, uncovered, mode) {
+  function trackDevlogGap(t, playing, uncovered, mode, reason) {
     if (!session) return;
-    var g = session.devlogGap;
-    if (g && (g.mode !== mode || t < g.end - COVERAGE_EPS || t > g.end + GAP_JUMP_S)) {
-      closeDevlogGap();
+    var key = reason === undefined ? 'devlogGap' : 'devlogGapSuspended';
+    var resetsCountdown = key === 'devlogGap';
+    var g = session[key];
+    if (g && (g.mode !== mode || g.reason !== reason || t < g.end - COVERAGE_EPS || t > g.end + GAP_JUMP_S)) {
+      closeDevlogGap(key);
       // 0.1.40: a seek asks a new question, so the countdown is allowed to
       // start over rather than being held down by the previous answer. The
       // only path that may raise the displayed number.
-      if (session) {
+      if (session && resetsCountdown) {
         session.countdownReset = true;
         session.countdown = null;
       }
       g = null;
     }
     if (playing && uncovered) {
-      if (!g) session.devlogGap = { start: t, end: t, mode: mode };
+      if (!g) session[key] = { start: t, end: t, mode: mode, reason: reason }; // devlog.js drops an empty reason
       else g.end = t;
     } else if (g) {
-      closeDevlogGap();
+      closeDevlogGap(key);
       // 0.1.40: a seek asks a new question, so the countdown is allowed to
       // start over rather than being held down by the previous answer. The
       // only path that may raise the displayed number.
-      if (session) {
+      if (session && resetsCountdown) {
         session.countdownReset = true;
         session.countdown = null;
       }
@@ -3149,6 +3167,8 @@
       // so is always false in "play" mode: the mode whose leak this exists
       // to measure.
       trackDevlogGap(t, !video.paused, playheadUncovered, settings.catchupMode);
+      var suspendedWhy = suspendReason();
+      trackDevlogGap(t, !video.paused, suspendedWhy !== null && !isCovered(t), settings.catchupMode, suspendedWhy);
 
       var playheadHasCapturedAudio = false;
       for (var pbi = 0; pbi < session.bufferedRanges.length; pbi++) {
