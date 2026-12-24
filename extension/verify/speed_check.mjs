@@ -10,14 +10,17 @@
 //   B  too slow, through the real measurement: CDP cannot throttle a
 //      dedicated worker ("Operation is only supported for pages, not
 //      workers"), so the extension's renderer process (offscreen document +
-//      Whisper worker) is moved to macOS background QoS (`taskpolicy -b`,
-//      efficiency cores, throttled) right after launch. Nothing in the
-//      extension is stubbed. Then: notice, flag, offscreen closed, popup
+//      Whisper worker) is duty-cycled with SIGSTOP/SIGCONT from right after
+//      launch until the verdict: it runs DUTY_RUN_FRAC of every 100 ms, so
+//      the check measures ~1/DUTY_RUN_FRAC times this Mac's own ratio.
+//      (0.1.67: was macOS background QoS, `taskpolicy -b`, which on this Mac
+//      only reached ratio ~0.8.) Nothing in the extension is stubbed. Then:
+//      notice, flag, offscreen closed, popup
 //      notice copy, "Continue with captions only" keeps the pause, "Try audio
 //      muting anyway" brings the document and the Whisper worker back.
 //
 //   PM_PLAYWRIGHT=<path to playwright/index.mjs> [PM_SHOTS=<dir>] node verify/speed_check.mjs
-// Part C uses real YouTube (network), like verify/run_wake.mjs. macOS only (taskpolicy).
+// Part C uses real YouTube (network), like verify/run_wake.mjs. macOS (ps -axo, POSIX signals).
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -105,18 +108,33 @@ async function shoot(page, name) {
   await page.setViewportSize({ width: 1100, height: 900 });
 }
 
-// Every extension renderer of this browser -> background QoS. Returns the pids.
-function demote(prof, done) {
+// Every extension renderer of this browser.
+function extPids(prof) {
   const rows = execFileSync('ps', ['-axo', 'pid=,ppid=,command=']).toString().split('\n').map((l) => l.trim().split(/\s+/));
   const browser = rows.find((r) => r.join(' ').includes(prof) && !r.join(' ').includes('--type='));
-  if (!browser) return done;
-  for (const r of rows) {
-    if (r[1] === browser[0] && r.join(' ').includes('--extension-process') && !done.includes(r[0])) {
-      execFileSync('taskpolicy', ['-b', '-p', r[0]]);
-      done.push(r[0]);
+  if (!browser) return [];
+  return rows.filter((r) => r[1] === browser[0] && r.join(' ').includes('--extension-process')).map((r) => +r[0]);
+}
+
+// SIGSTOP/SIGCONT duty cycle on the extension renderers: they run `frac` of
+// every 100 ms period. The pid list is rescanned every second so a renderer
+// started later is caught too. stop() always leaves them running.
+const DUTY_RUN_FRAC = 0.16; // ratio ~0.23 here unthrottled, 1.47-1.67 under it (past 3.0 it times out: also too slow)
+function dutyCycle(prof, frac) {
+  let pids = [], on = true, lastScan = 0;
+  const sig = (s) => { for (const p of pids) { try { process.kill(p, s); } catch (e) {} } };
+  const resume = () => sig('SIGCONT');
+  process.on('exit', resume);
+  const done = (async () => {
+    while (on) {
+      if (Date.now() - lastScan > 1000) { lastScan = Date.now(); try { pids = extPids(prof); } catch (e) {} }
+      sig('SIGCONT'); await sleep(100 * frac);
+      if (!on) break;
+      sig('SIGSTOP'); await sleep(100 * (1 - frac));
     }
-  }
-  return done;
+    resume();
+  })();
+  return { pids: () => pids.slice(), stop: async () => { on = false; await done; } };
 }
 
 const WHY = "Profanity Muter is fully private: it runs only on your device and never sends anything you watch or hear anywhere. That means it uses your computer's own processing power";
@@ -197,21 +215,21 @@ try {
   await A.ctx.close();
 
   // ======================= B: too slow, real measurement =======================
-  say('--- B: too slow (extension renderer on background QoS)');
+  say('--- B: too slow (extension renderer duty-cycled at ' + DUTY_RUN_FRAC + ')');
   const B = await launch('b');
-  const pids = [];
-  for (let i = 0; i < 40; i++) { demote(B.prof, pids); if (pids.length) break; await sleep(100); }
-  out.demotedPids = pids.slice();
-  check('B extension renderer moved to background QoS', pids.length > 0, pids);
+  const duty = dutyCycle(B.prof, DUTY_RUN_FRAC);
+  await waitFor(async () => duty.pids().length > 0, 4000);
+  out.throttledPids = duty.pids();
+  check('B extension renderer duty-cycled', out.throttledPids.length > 0, out.throttledPids);
   const obS = await B.onboarding();
   await obS.setViewportSize({ width: 1100, height: 900 });
-  demote(B.prof, pids);
   const vR = await waitFor(async () => { const v = await view(obS); return v.state === 'running' ? v : null; }, 10000);
   check('B running state shows the calm progress line', vR && /Checking that this computer can keep up/.test(vR.text), vR);
   if (vR) await shoot(obS, 'running');
   // Move on while it runs: Next works, and the result must follow the reader.
   await obS.click('#ob-next');
   const recS = await waitFor(B.record, 260000);
+  await duty.stop(); // the throttle exists only for the measurement
   out.slowRecord = recS;
   out.slowCheckS = recS ? ((recS.at - B.startedAt) / 1000).toFixed(1) : null;
   // On a heavily loaded machine the deprioritised run can exceed the window limit:
