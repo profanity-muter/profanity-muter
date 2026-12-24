@@ -44,6 +44,9 @@
   var logLocked = false; // set once storage is read; devlog stays null until then
 
   function includeLog() { return !logLocked && consentEl.checked; }
+  // Will the clipboard actually carry a log? Drives "full log" vs "report"
+  // in the copy text (0.1.67), so it never promises a log that isn't there.
+  function logIncluded() { return includeLog() && !!(devlog && devlog.videos && devlog.videos.length); }
 
   function reportApi() {
     return (typeof window !== "undefined" && window.PMReport) || null;
@@ -81,6 +84,8 @@
   // in numbers rather than adjectives - including the truncation, before
   // it happens rather than as a surprise inside the report.
   function renderLogSummary() {
+    var what = document.querySelectorAll(".rp-copy-what");
+    for (var i = 0; i < what.length; i++) what[i].textContent = logIncluded() ? "full log" : "report";
     var api = reportApi();
     if (!api) return;
     if (!includeLog()) {
@@ -227,7 +232,7 @@
         // The clipboard is the OPTIONAL tier now, so its failure is a
         // minor inconvenience rather than a dead end: the mail draft
         // already carries the summary that makes the report actionable.
-        setStatus("Couldn't copy the full log - the email still has the summary");
+        setStatus("Couldn't copy the " + (logIncluded() ? "full log" : "report") + " - the email still has the summary");
         show(doneEl, true);
         emailEl.textContent = supportEmail();
         mailtoEl.href = currentMailto();

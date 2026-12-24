@@ -851,8 +851,12 @@ const rpSnap = () => ({
   doneHidden: document.getElementById('rp-done').classList.contains('pm-hidden'),
   mailto: document.getElementById('rp-mailto').getAttribute('href'),
   email: document.getElementById('rp-email').textContent.trim(),
-  status: document.getElementById('rp-status').textContent.trim()
+  status: document.getElementById('rp-status').textContent.trim(),
+  doneText: document.getElementById('rp-done').textContent.replace(/\s+/g, ' '),
+  sendingText: document.querySelector('#rp-send').closest('section').querySelector('.pm-hint').textContent.replace(/\s+/g, ' ')
 });
+const CLIP_LOG = 'The full log is on your clipboard if you want to paste it in too.';
+const CLIP_REPORT = 'The report is on your clipboard if you want to paste it in too.';
 
 // A devlog with two videos, newest last (shared/devlog.js ordering).
 const devlogFixture = {
@@ -897,6 +901,10 @@ const devlogFixture = {
   const copied = JSON.parse(await page.evaluate(() => window.__pmClipboard));
   check('report page: no-consent report omits the log', copied.debugLog === null && copied.debugLogIncluded === false, copied.debugLogNote);
   check('report page: no-consent report records the choice', /chose not to include/.test(copied.debugLogNote), copied.debugLogNote);
+  s = await page.evaluate(rpSnap);
+  check('report page: unticked => report on the clipboard, not the log (0.1.67)',
+    s.doneText.includes(CLIP_REPORT) && !s.doneText.includes('full log') &&
+    s.sendingText.includes('The report is also copied to your clipboard'), s);
   check('report page: no video id leaks when the log is withheld', JSON.stringify(copied).indexOf('dQw4w9WgXcQ') === -1 || copied.videoUrl.includes('dQw4w9WgXcQ'), 'log content must not appear');
   await page.close();
 }
@@ -921,6 +929,8 @@ const devlogFixture = {
   const s = await page.evaluate(rpSnap);
   const mailto = await page.evaluate(() => window.__pmMailto);
   check('report: confirmation panel shown', s.doneHidden === false);
+  check('report: ticked => full log on the clipboard', s.doneText.includes(CLIP_LOG) &&
+    s.sendingText.includes('The full log is also copied to your clipboard'), s);
   check('report: status toast', /copied/i.test(s.status), s.status);
   check('report: mail draft opened', typeof mailto === 'string' && mailto.startsWith('mailto:profanity.muter@gmail.com?'), mailto);
   check('report: fallback link has the same href', s.mailto === mailto, s.mailto);
@@ -962,6 +972,9 @@ const devlogFixture = {
     const clip = await page.evaluate(() => window.__pmClipboard);
     const copied = JSON.parse(clip);
     const body = decodeURIComponent((await page.evaluate(() => window.__pmMailto)).split('&body=')[1] || '');
+    const ls = await page.evaluate(rpSnap);
+    check('locked report page (' + label + '): report on the clipboard, not the log',
+      ls.doneText.includes(CLIP_REPORT) && !ls.doneText.includes('full log') && !ls.sendingText.includes('full log'), ls);
     check('locked report page (' + label + '): no debugLog in the clipboard', copied.debugLog === null && copied.debugLogIncluded === false, copied.debugLogIncluded);
     check('locked report page (' + label + '): note says locked', copied.debugLogNote === 'Debug log withheld: the extension was locked.', copied.debugLogNote);
     check('locked report page (' + label + '): no titles or text in the clipboard',

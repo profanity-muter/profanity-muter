@@ -3845,6 +3845,14 @@ heard. A respawned worker could be reported as hung on its first window.
   it: at click time it writes `pm_reportUnlocked` (Date.now()) to
   `chrome.storage.session`, which the page removes on read and honours for
   30 s (`PMReport.isLogLocked`). Typing the URL gets the locked page.
+- **Report from onboarding.** The onboarding page's Report a problem link
+  writes the same stamp, at click time, only while a lock is set and the
+  page is unlocked (`unlockedThisSession`).
+- **Locked video field.** On the locked report page "Which video?" starts
+  empty instead of pre-filled from the newest devlog entry.
+- **Clipboard wording.** When no log goes on the clipboard (unticked,
+  locked, or none recorded yet), the report page says "The report" instead
+  of "The full log" in both clipboard sentences and the copy-failed status.
 - **Ad gaps.** While `#movie_player` has `ad-showing`/`ad-interrupting`, gap
   tracking treats playback as stopped, so preroll and midroll ads no longer
   log gaps from 0 and an open gap closes at the content time it reached.
